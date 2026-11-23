@@ -39,7 +39,7 @@ const { metafile } = await build({
   chunkNames: "chunks/[name]-[hash]",
   platform: "node",
   format: "esm",
-  target: "node22",
+  target: "node20",
   metafile: true,
   legalComments: "none",
   charset: "utf8",
@@ -102,9 +102,10 @@ for (const name of readdirSync(dist, { recursive: true })) {
   const file = join(dist, name);
   if (file.endsWith(".d.ts") && !reached.has(file)) rmSync(file);
 }
-for (const name of readdirSync(dist, { recursive: true, withFileTypes: true }))
-  if (name.isDirectory() && readdirSync(join(name.parentPath, name.name)).length === 0)
-    rmdirSync(join(name.parentPath, name.name));
+for (const name of readdirSync(dist, { recursive: true, withFileTypes: true })) {
+  const dir = join(name.parentPath ?? name.path, name.name);
+  if (name.isDirectory() && readdirSync(dir).length === 0) rmdirSync(dir);
+}
 
 // Тексты лицензий встроенных пакетов, найденные по файлам, которые сборщик действительно прочитал.
 const packages = new Map();

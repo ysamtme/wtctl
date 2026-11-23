@@ -8,7 +8,7 @@ wtctl [--config ФАЙЛ] [-c ИМЯ] [--format ВИД | --json] КОМАНДА 
 
 ## Установка
 
-Нужен Node.js 22.16 или новее.
+Нужен Node.js 20.11.1 или новее.
 
 ```shell
 npm install -g wtctl

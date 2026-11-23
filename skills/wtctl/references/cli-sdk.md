@@ -59,7 +59,7 @@
 
 ## SDK
 
-SDK нужен, когда задачу удобнее решить скриптом: цикл по сотням объектов, своя обработка данных. Скрипт на JavaScript (Node.js 22.16 или новее):
+SDK нужен, когда задачу удобнее решить скриптом: цикл по сотням объектов, своя обработка данных. Скрипт на JavaScript (Node.js 20.11.1 или новее):
 
 ```javascript
 // script.mjs
@@ -81,6 +81,6 @@ await withHcmClient(loadConfig(), async (client) => {
 - Каждый метод возвращает тот же ответ `{ok, data, meta}` или `{ok:false, error}`. `unwrap` достаёт `data` или бросает ошибку с полями `code`, `hint`, `mutationOutcome`.
 - Методы: `status`, `check`, `serverInfo`, `heartbeat`, `types`, `schema`, `query`, `queryRows`, `get`, `getMany`, `create`, `patch`, `delete`, `execute` (код), `runAgent`, `agentStatus`, `cancelAgent`, `rpc`, `listRpc`, `describeRpc`, `batch`, `listLogs`, `searchLogs`, `readLog`, `followLog`, `readFile`, `fileExists`, `listFiles`, `writeFile`, `deleteFile`, `uploadFile`, `readResult`, `exportResult`. Любая операция по ID: `client.call("native.lds.loadDoc", { url })`.
 - Аргументы методов те же, что у инструментов MCP: `client.patch({ id, patch: { name: "…" }, preview: true })`; несколько объектов за один вызов читает отдельный метод `client.getMany({ ids, fields })`, а не `get`; код принимается и строкой, параметры кода — вторым аргументом: `client.execute("RESULT = [PARAMS.n];", { n: 1 })`. Код из файла: `client.execute(await readFile("check.js", "utf8"), params)`. Запустить агента в отдельном потоке и дождаться завершения: `client.runAgent({ id })` (в фоне — `{ id, wait: false }`, проверка — `client.agentStatus({ threadId, wait: true })`, остановка — `client.cancelAgent({ threadId })`). Запрос XQuery — тот же `query`: `client.query({ query: "for $e in … return $e", fields: ["id"] })`.
-- `queryRows` принимает те же аргументы, что `query`, и сам листает страницы; страницу больше `outputLimitBytes`, сохранившуюся на диск, дочитывает через `readResult`. Страница с `incomplete:true` (запрос отвергнут, а не конец данных) — ошибка `QUERY_INCOMPLETE`. Массив строк — `await Array.fromAsync(client.queryRows(…))`.
+- `queryRows` принимает те же аргументы, что `query`, и сам листает страницы; страницу больше `outputLimitBytes`, сохранившуюся на диск, дочитывает через `readResult`. Страница с `incomplete:true` (запрос отвергнут, а не конец данных) — ошибка `QUERY_INCOMPLETE`. Массив строк — `await Array.fromAsync(client.queryRows(…))` (в Node.js 22+; в Node.js 20 — цикл `for await`).
 - Ответ остальных методов больше 24 КБ сохраняется на диск, и `unwrap` бросает `HcmStoredResultError` (`RESULT_STORED`). В скрипте подними предел — `loadConfig({ settings: { outputLimitBytes: 1024 * 1024 } })`, больше 1 МБ нельзя — и задавай `fields`.
 - Права `write` и `execute` заданы в подключении, скрипт их не расширяет.

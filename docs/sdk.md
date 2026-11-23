@@ -76,7 +76,7 @@ const rows = client.queryRows({ catalog: "collaborators", fields: ["id", "fullna
 for await (const row of rows) handle(row);
 ```
 
-`queryRows` принимает те же аргументы, что `query`, и сам листает страницы: `limit` — размер страницы, а не число строк. Запрос XQuery перебирается так же: `client.queryRows({ query: "for $e in … return $e", fields: ["id"] })`. Все строки массивом — `await Array.fromAsync(client.queryRows(…))`.
+`queryRows` принимает те же аргументы, что `query`, и сам листает страницы: `limit` — размер страницы, а не число строк. Запрос XQuery перебирается так же: `client.queryRows({ query: "for $e in … return $e", fields: ["id"] })`. Все строки массивом — `await Array.fromAsync(client.queryRows(…))` (в Node.js 22+; в Node.js 20 — цикл `for await`).
 
 - Страница с `incomplete: true` — это не конец данных, а запрос, который отвергла база данных. `queryRows` выдаёт её строки, затем бросает `HcmOperationError` с кодом `QUERY_INCOMPLETE` и подсказкой сервера.
 - Страница больше `outputLimitBytes` сохраняется на диск, и `queryRows` дочитывает её через `readResult` (поднятие `outputLimitBytes` и выбор `fields` ускоряют обход, см. [большие ответы](#большие-ответы)). Если сохранённый результат недоступен, бросается `HcmStoredResultError`.

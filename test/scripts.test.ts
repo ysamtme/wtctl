@@ -177,14 +177,14 @@ test("parseAgentListJson сохраняет 64-битный UniqueId строк�
     {"id":"5875139220214983888","code":"job_a","name":"Job A","started":"2026-11-20T13:09:37+00:00","status":1,"roleUID":"role-1","UniqueId":3102754751613348050},
     {"id":"5875139220214983888","code":"job_a","name":"Job A","started":"2026-11-20T13:09:37+00:00","finished":"2026-11-20T13:09:39+00:00","status":2,"roleUID":"role-1","UniqueId":3102754751613348050},
     {"id":"5875139220214983889","code":"job_b","name":"Job B","started":"2026-11-20T12:00:00+00:00","finished":"2026-11-20T12:00:05+00:00","status":3,"roleUID":"role-1","UniqueId":9223372036854775807},
-    {"id":"5875139220214983890","code":"job_c","name":"Job C","started":"2026-11-20T13:10:00+00:00","status":1,"roleUID":"role-2","UniqueId":3102754751613348051}
+    {"id":5875139220214983890,"code":"job_c","name":"Job \\"UniqueId\\": 123","started":"2026-11-20T13:10:00+00:00","status":1,"roleUID":"role-2","UniqueId":3102754751613348051}
   ]`;
   const parsed = parseAgentListJson(raw);
   assert.deepEqual(parsed, [
     {
       id: "5875139220214983890",
       code: "job_c",
-      name: "Job C",
+      name: 'Job "UniqueId": 123',
       status: "running",
       threadId: "3102754751613348051",
       roleUID: "role-2",

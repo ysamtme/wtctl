@@ -307,8 +307,20 @@ function mapAgentListStatus(raw: unknown): AgentListStatus | undefined {
 }
 
 /**
+ * Оборачивает целочисленные значения полей `UniqueId` и `id` в кавычки вне строковых литералов JSON,
+ * чтобы 64-битные идентификаторы не теряли точность и в Node 20.11, где у reviver нет context.source.
+ */
+function quoteAgentListIntegerIds(json: string): string {
+  return json.replace(
+    /("(?:\\.|[^"\\])*")(\s*:\s*)(-?(?:0|[1-9]\d*))(?=\s*[,}\]])|("(?:\\.|[^"\\])*")/g,
+    (match, key: string | undefined, colon: string | undefined, digits: string | undefined) =>
+      key === '"UniqueId"' || key === '"id"' ? `${key}${colon}"${digits}"` : match,
+  );
+}
+
+/**
  * Разбирает JSON из tools.amgr_get_agent_list_json, сохраняя 64-битный UniqueId строкой без потери
- * точности через context.source reviver в Node 22.16+.
+ * точности.
  * @internal
  */
 export function parseAgentListJson(raw: string): AgentRunRecord[] {
@@ -316,20 +328,7 @@ export function parseAgentListJson(raw: string): AgentRunRecord[] {
   if (!trimmed) return [];
   let parsed: unknown;
   try {
-    parsed = JSON.parse(trimmed, ((
-      key: string,
-      value: unknown,
-      context?: { readonly source?: string },
-    ) => {
-      if (
-        (key === "UniqueId" || key === "id") &&
-        typeof value === "number" &&
-        typeof context?.source === "string"
-      ) {
-        return context.source;
-      }
-      return value;
-    }) as (key: string, value: unknown) => unknown);
+    parsed = JSON.parse(quoteAgentListIntegerIds(trimmed));
   } catch {
     throw new HcmError(
       "AGENT_STATUS_RESPONSE",

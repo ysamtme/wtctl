@@ -13,6 +13,7 @@ import {
 import type { HcmServer } from "./hcm-server.js";
 import { WriteOutcome } from "./write-outcome.js";
 import { findXmlNode, buildXml, type XmlObject } from "./protocol/xml.js";
+import { parseUrl } from "./protocol/transport.js";
 import {
   parsePhysicalDocumentId,
   resolvePhysicalDocumentLocation,
@@ -294,7 +295,7 @@ export class ServerObjects {
     const info = await this.server.applicationInfo();
     let dbName = typeof info.default_db_name === "string" ? info.default_db_name : undefined;
     // Адрес, который не разбирается как URL, базу не называет.
-    const url = documentUrl ? URL.parse(documentUrl) : null;
+    const url = documentUrl ? parseUrl(documentUrl) : null;
     if (url?.protocol === "x-local:") dbName = url.hostname;
     const catalogs = serverDatabases(info).find((db) => db.id === dbName)?.catalogs ?? [];
     const named = (value: Record<string, unknown>, objectType: string, id?: string): boolean =>

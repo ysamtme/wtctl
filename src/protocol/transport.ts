@@ -21,6 +21,15 @@ export interface SendOptions extends RequestOptions {
 const COOKIE_NAME_PATTERN = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
 const MAX_TIMEOUT_MS = 2_147_483_647;
 
+/** Разбор URL без исключения; работает в Node 20.11, где ещё нет URL.parse. */
+export function parseUrl(input: string, base?: string | URL): URL | null {
+  try {
+    return base === undefined ? new URL(input) : new URL(input, base);
+  } catch {
+    return null;
+  }
+}
+
 export class SessionCookie {
   readonly #cookies = new Map<string, { name: string; value: string; expiresAt?: number }>();
 
@@ -113,7 +122,7 @@ export class HttpTransport {
   }
 
   constructor(options: TransportOptions) {
-    const baseUrl = URL.parse(
+    const baseUrl = parseUrl(
       options.baseUrl.endsWith("/") ? options.baseUrl : `${options.baseUrl}/`,
     );
     if (
@@ -153,7 +162,7 @@ export class HttpTransport {
 
   private resolve(path: string, relativeTo = this.baseUrl): URL {
     const absolute = /^[a-z][a-z0-9+.-]*:/i.test(path) || path.startsWith("//");
-    const url = URL.parse(
+    const url = parseUrl(
       absolute ? path : relativeTo === this.baseUrl ? path.replace(/^\/+/, "") : path,
       relativeTo,
     );
