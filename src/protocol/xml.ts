@@ -156,7 +156,7 @@ export function createPlatformXmlParser(options: X2jOptions = {}): XMLParser {
   const parse = result.parse.bind(result);
   const parseChecked = (text: string, validation?: Parameters<XMLParser["parse"]>[1]): unknown => {
     protectedName = false;
-    // Закреплённый fast-xml-parser 5.11.2 использует однопроходный EntityDecoder, в том числе для
+    // Закреплённый fast-xml-parser 5.12.1 использует однопроходный EntityDecoder, в том числе для
     // числовых ссылок. Его имена HTML исключены проверкой assertSafe выше.
     try {
       const parsed = parse(text, validation ?? false);
