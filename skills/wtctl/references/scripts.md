@@ -56,9 +56,10 @@ RESULT = [{ id: doc.DocID + '', comment: doc.TopElem.comment + '' }];
 
 | `scriptError` | Причина |
 | --- | --- |
-| `let not defined` | в коде `let` или `const` |
+| `Unknown object property: …`, `Unknown method: …` | такого поля или метода нет (у результата `XQuery` вместо `.length` нужен `ArrayCount`) — сверь имена через `hcm_schema` (`include:["methods"]`) и `rpc.describe`, не подбирай повторными запусками |
+| `let not defined`, `const not defined` | в коде `let` или `const` (используй `var`) |
 | `JavaScript syntax error.` | синтаксис: стрелочная функция, незакрытая скобка |
-| `no_such_var not defined` | имя не объявлено |
+| `no_such_var not defined` | имя не объявлено (для функций библиотек сверь имя через `rpc.list` и `rpc.describe`) |
 | `Элемент не найден … OpenDoc()`, `Object wt_data … not found` | документа с таким ID нет |
 | `Result is not an array` | `RESULT` присвоен не массив |
 

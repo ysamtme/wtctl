@@ -310,6 +310,7 @@ export class ReplyPacker {
                 operationSpec(id)?.usualCause,
                 // Своё сообщение после отправки операция даёт сама (afterSend).
                 mutationOutcome === "indeterminate" && !afterSend,
+                id === "runtime.status",
               ),
               retryable: false,
               ...(error.status === undefined ? {} : { details: { status: error.status } }),

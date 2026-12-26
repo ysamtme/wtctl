@@ -1,4 +1,5 @@
 import { HcmError, boundedInteger, isSimilarName, requiredString, similarHint } from "./errors.js";
+import { ArgumentError, WsHcmApiError } from "./protocol/error.js";
 import { identifier } from "./query.js";
 import { XmlDocument } from "./documents.js";
 import {
@@ -187,6 +188,11 @@ const udtDocumentFormUrl = (type: string): string => `x-local://udt/udt_${type}.
 const isUdtForm = (value: unknown): boolean => text(value).startsWith("x-local://udt/");
 const customUnreadable =
   "Документ с настраиваемыми полями прочитать не удалось: настраиваемых полей в ответе нет.";
+/** Отказ чтения формы из-за её отсутствия на сервере, а не потеря связи, отказ доступа или битый XML. */
+function isFormMissingError(error: unknown): boolean {
+  if (error instanceof WsHcmApiError) return error.status === 500 || error.status === 404;
+  return !(error instanceof HcmError) && !(error instanceof ArgumentError);
+}
 type Timed<V> = { expires: number; value: Promise<V> };
 /** Чтение из кэша с TTL: отказ не запоминается, и следующий вызов читает заново. */
 function remembered<V>(
@@ -307,7 +313,12 @@ export class SchemaReader {
       );
     });
   }
-  private unknownType(info: Data, type: string, declared: Data[] = []): HcmError | undefined {
+  private unknownType(
+    info: Data,
+    type: string,
+    declared: Data[] = [],
+    excludeSelfRow = false,
+  ): HcmError | undefined {
     const catalogs = this.catalogs(info);
     const types = [
       ...catalogs.map((item) => text(item.object_type)),
@@ -322,7 +333,12 @@ export class SchemaReader {
       .map((item) => text(item.object_type))
       .concat(types.filter((item) => isSimilarName(item, type)));
     const rows = catalogs
-      .filter((item) => !text(item.object_type) && text(item.id).startsWith(type))
+      .filter(
+        (item) =>
+          !text(item.object_type) &&
+          (!excludeSelfRow || text(item.id) !== type) &&
+          text(item.id).startsWith(type),
+      )
       .map((item) => text(item.id))
       .slice(0, 3);
     return new HcmError(
@@ -514,6 +530,7 @@ export class SchemaReader {
     try {
       await this.form(usual);
     } catch (error) {
+      if (!isFormMissingError(error)) throw error;
       const declared = info ? await this.declaredTypes(info) : [];
       url = text(declared.find((item) => item.name === type)?.form_url);
       if (!url) throw error;
@@ -607,15 +624,20 @@ export class SchemaReader {
       if (byType !== undefined) formUrl = await this.typeFormUrl(byType);
       await this.form(formUrl);
     } catch (error) {
-      if (byType === undefined) throw error;
+      if (byType === undefined || !isFormMissingError(error)) throw error;
       // Имя каталога: его форма — форма строк каталога.
       const declared = await this.declaredTypes(info);
       const alternative = text(this.catalog(info, byType)?.form_url);
       if (!alternative || alternative === formUrl) {
-        throw this.unknownType(info, byType, declared) ?? error;
+        throw this.unknownType(info, byType, declared, true) ?? error;
       }
       formUrl = alternative;
-      await this.form(formUrl);
+      try {
+        await this.form(formUrl);
+      } catch (altError) {
+        if (!isFormMissingError(altError)) throw altError;
+        throw this.unknownType(info, byType, declared, true) ?? altError;
+      }
       // Имя каталога, а не типа: обычный адрес для него больше не читается.
       if (this.unknownType(info, byType, declared)) this.rememberFormUrl(byType, formUrl);
     }

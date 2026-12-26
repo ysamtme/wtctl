@@ -2,12 +2,14 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { HcmRuntime } from "../src/runtime.js";
 import {
+  findUnsupportedEs6,
   parseAgentListJson,
   scriptRequest,
   scriptResult,
   setAgentWaitClock,
   waitForAgentThread,
 } from "../src/scripts.js";
+import { errorInFrontendTerms } from "../src/frontend-names.js";
 import { decodeRpcValue } from "../src/server-value.js";
 import { escapeXml, findXmlNode, parseXml } from "../src/protocol/xml.js";
 import { fakeRuntime, refusal, scratchRuntimeDir } from "./fake-server.js";
@@ -1118,4 +1120,124 @@ test("право execute и знаки XML отклоняют запрос ло�
   let nested: unknown = { "@_VALUE-TYPE": "string", "#text": "end" };
   for (let depth = 0; depth < 66; depth++) nested = { "@_VALUE-TYPE": "Array", e: nested };
   assert.throws(() => decodeRpcValue(nested), /вложен глубже/);
+});
+
+test("локальная проверка ES6 отклоняет let, const и => до отправки, не трогая строки, комментарии и имена полей", async () => {
+  for (const [code, expected] of [
+    ["let x = 1; RESULT = [x];", { token: "let", line: 1 }],
+    ["var a = 1;\nconst b = 2;\nRESULT = [b];", { token: "const", line: 2 }],
+    ["for (let i = 0; i < 3; i++) {} RESULT = [];", { token: "let", line: 1 }],
+    ["if (ok) a(); else const y = 1;", { token: "const", line: 1 }],
+    ["if (!ok) return\nlet x = 1;", { token: "let", line: 2 }],
+    ["i++\nlet x = 1;", { token: "let", line: 2 }],
+    ["const { a } = obj;", { token: "const", line: 1 }],
+    ["const{a}=obj;", { token: "const", line: 1 }],
+    ["let [a, b] = arr;", { token: "let", line: 1 }],
+    ["var f = x => x + 1;", { token: "=>", line: 1 }],
+    ["var s = `val=${arr.map(x => x)}`;", { token: "=>", line: 1 }],
+  ] as const) {
+    assert.deepEqual(findUnsupportedEs6(code), expected, code);
+  }
+
+  for (const valid of [
+    "var s = 'let x = 1; const y = 2; a => b'; RESULT = [s];",
+    "var s = 'it\\'s => ok\\\\'; RESULT = [s];",
+    'var s = "let x = 1; x => y"; RESULT = [s];',
+    "var a = 5; var s = `let x = 1; val=${`inner ${a + 1} => ok`}; => ok`; RESULT = [s];",
+    "// let x = 1;\n/* const y = () => 2; */\nvar z = 1; RESULT = [z];",
+    "var o = { const: 1, let: 2 }; RESULT = [o.const, o.let];",
+    "var let = 'a'; if (let in obj) {} for (let in obj) {} RESULT = [];",
+    "var const = {}; if (const instanceof Object) {} var x = flag ? a : let in obj;",
+    "var x =\n  let in obj;\nvar y = (\n  const [0]\n);\nvar z =\n  let [0];",
+    "var let_x = 1; var myconst = 2; if (let_x >= 1) RESULT = [myconst];",
+    "var x = 'ok';\nvar y = 2;\nRESULT = [x, y];",
+  ]) {
+    assert.equal(findUnsupportedEs6(valid), undefined, valid);
+  }
+
+  const fixtureValue = fixture();
+  let logWrote = 0;
+  fixtureValue.runtime.logs.serverWroteLog = () => {
+    logWrote++;
+  };
+  try {
+    const refused = await fixtureValue.runtime.call("execute.script", {
+      code: "var a = 1;\nlet x = 2;\nRESULT = [a + x];",
+    });
+    assert.equal(refused.ok, false);
+    assert.equal(refused.error?.code, "SCRIPT_FAILED");
+    assert.equal(refused.error?.mutationOutcome, "not_sent");
+    assert.match(refused.error?.message ?? "", /строке 2.*объявление let/);
+    assert.match(refused.error?.hint ?? "", /не отправлялся.*var.*function name/);
+    assert.equal(fixtureValue.calls.length, 0);
+    assert.equal(logWrote, 0);
+  } finally {
+    await fixtureValue.runtime.close();
+  }
+});
+
+test("подсказки SCRIPT_FAILED и SCRIPT_RESPONSE направляют к схеме, библиотекам и верному формату RESULT", async () => {
+  const cases: [errorText: string, expected: RegExp][] = [
+    [
+      "Unknown object property: bad_field\n(Unknown source, line 1)",
+      /schema\.get.*rpc\.list.*rpc\.describe.*не подбирать/,
+    ],
+    [
+      "Unknown object property: length\n(Unknown source, line 1)",
+      /ArrayCount.*schema\.get.*rpc\.list/,
+    ],
+    ["Unknown method: bad_fn()\n(bad_fn(), Unknown source, line 1)", /schema\.get.*rpc\.describe/],
+    [
+      "bad_global() not defined\n(Unknown source, line 1)",
+      /функции библиотеки.*rpc\.list.*rpc\.describe.*не подбирать/,
+    ],
+    ["Result is not an array\n(Unknown source, line 1)", /RESULT = \[\]/],
+    ["JavaScript syntax error.\nUnknown source, line 1", /SP-XML Script.*var.*=>/],
+  ];
+  for (const [errorText, expected] of cases) {
+    const fixtureValue = fixture(
+      fields
+        .replace('<error VALUE-TYPE="integer">0</error>', '<error VALUE-TYPE="integer">1</error>')
+        .replace(
+          '<error_text VALUE-TYPE="string"/>',
+          `<error_text VALUE-TYPE="string">${escapeXml(errorText)}</error_text>`,
+        ),
+    );
+    try {
+      const result = await fixtureValue.runtime.call("execute.script", { code: "RESULT = [];" });
+      assert.equal(result.error?.code, "SCRIPT_FAILED");
+      assert.match(result.error?.hint ?? "", expected, errorText);
+      // В MCP schema.get переводится в hcm_schema, в CLI — в wtctl schema / wtctl rpc list / describe.
+      if (errorText.includes("Unknown object property: bad_field")) {
+        assert.match(errorInFrontendTerms(result, "mcp").error?.hint ?? "", /hcm_schema/);
+        assert.match(
+          errorInFrontendTerms(result, "cli").error?.hint ?? "",
+          /wtctl schema.*wtctl rpc list.*wtctl rpc describe/,
+        );
+      }
+    } finally {
+      await fixtureValue.runtime.close();
+    }
+  }
+
+  for (const malformed of [
+    null,
+    { child: "xml" },
+    { "@_VALUE-TYPE": "XmDoc" },
+    { "@_VALUE-TYPE": "Array", unexpected: { "@_VALUE-TYPE": "string" } },
+    { "@_VALUE-TYPE": "string", child: { "@_VALUE-TYPE": "string" } },
+  ]) {
+    assert.throws(
+      () => decodeRpcValue(malformed),
+      (error: unknown) => {
+        const err = error as { code?: string; hint?: string };
+        return (
+          err.code === "SCRIPT_RESPONSE" &&
+          typeof err.hint === "string" &&
+          /x \+ ''/.test(err.hint) &&
+          /StrDate/.test(err.hint)
+        );
+      },
+    );
+  }
 });

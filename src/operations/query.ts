@@ -66,7 +66,8 @@ export const queryOperations = [
       limit: { type: "integer", minimum: 1, maximum: 1000 },
       startPosition: { type: "integer", minimum: 0, maximum: 1000000 },
     }),
-    usualCause: "нет такого каталога или поля, ошибка в запросе XQuery",
+    usualCause:
+      "нет такого каталога или поля либо ошибка в запросе XQuery; точные имена показывает schema.types, поля каталога (query:true) — schema.get",
     run: async (context, args, call) => {
       if (args.query !== undefined && args.catalog !== undefined)
         throw new HcmError("QUERY_ARGUMENT", "Нужно указать query или catalog, но не оба.");

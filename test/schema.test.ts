@@ -4,6 +4,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SchemaReader, type SchemaResult, type SchemaTypesResult } from "../src/schema.js";
+import { WsHcmApiError } from "../src/protocol/error.js";
 import { buildXml, type XmlObject } from "../src/protocol/xml.js";
 import { fakeRuntime, refusal, type Script } from "./fake-server.js";
 
@@ -1056,5 +1057,92 @@ test("schema.types не запрашивает doc_types без udt-катало
     ]);
   } finally {
     await Promise.all([plain.runtime.close(), failing.runtime.close()]);
+  }
+});
+
+test("schema.get при недоступной форме каталога отвечает UNKNOWN_TYPE без самоссылки, а при 500 по url отсылает к schema.types", async () => {
+  const { runtime } = fakeRuntime({
+    "native.spxml2.getAppInfo": {
+      default_db_name: "wt_data",
+      ui_lang_id: "ru",
+      databases: [
+        {
+          id: "wt_data",
+          catalogs: [
+            { id: "broken_rows", object_type: "", form_url: "x-local://wtv/missing_catalog.xmd" },
+          ],
+        },
+      ],
+      shared_docs: [{ id: "common", url: commonUrl }],
+    },
+    "native.spxml2.getForm": (args, id) => {
+      if (args.url === commonUrl) return buildXml({ common: { exchange_object_types: {} } });
+      throw refusal(id);
+    },
+  });
+  try {
+    const brokenCatalog = await runtime.call("schema.get", { type: "broken_rows" });
+    assert.equal(brokenCatalog.error?.code, "UNKNOWN_TYPE");
+    assert.doesNotMatch(
+      brokenCatalog.error?.hint ?? "",
+      /Каталог без своего типа объекта: broken_rows/,
+    );
+    assert.match(brokenCatalog.error?.hint ?? "", /schema\.types/);
+
+    const badUrl = await runtime.call("schema.get", { url: "x-local://wtv/no_such.xmd" });
+    assert.equal(badUrl.error?.code, "PLATFORM_SOAP-FAULT");
+    assert.match(badUrl.error?.hint ?? "", /schema\.types/);
+  } finally {
+    await runtime.close();
+  }
+});
+
+test("schema.get не маскирует сетевые ошибки, 401/403/503 и битый XML под UNKNOWN_TYPE", async () => {
+  for (const [label, formError, expectedCode] of [
+    [
+      "network refused",
+      new WsHcmApiError("http", "HTTP-запрос не выполнен", { details: { network: "refused" } }),
+      "PLATFORM_HTTP",
+    ],
+    ["http 503", new WsHcmApiError("http", "HTTP 503", { status: 503 }), "PLATFORM_HTTP"],
+    ["http 401", new WsHcmApiError("auth", "HTTP 401", { status: 401 }), "PLATFORM_AUTH"],
+    [
+      "http 403",
+      new WsHcmApiError("permission", "HTTP 403", { status: 403 }),
+      "PLATFORM_PERMISSION",
+    ],
+  ] as const) {
+    const { runtime } = fakeRuntime({
+      "native.spxml2.getAppInfo": {
+        default_db_name: "wt_data",
+        ui_lang_id: "ru",
+        databases: [
+          {
+            id: "wt_data",
+            catalogs: [
+              { id: "people", object_type: "person", form_url: "x-local://wtv/wtv_people.xmd" },
+              {
+                id: "group_collaborators",
+                object_type: "",
+                form_url: "x-local://wtv/wtv_group_collaborators.xmd",
+              },
+            ],
+          },
+        ],
+        shared_docs: [{ id: "common", url: commonUrl }],
+      },
+      "native.spxml2.getForm": (args) => {
+        if (args.url === commonUrl) return buildXml({ common: { exchange_object_types: {} } });
+        throw formError;
+      },
+    });
+    try {
+      for (const type of ["nonexistent", "people", "group_collaborators"]) {
+        const res = await runtime.call("schema.get", { type });
+        assert.equal(res.error?.code, expectedCode, `${label} (${type})`);
+      }
+    } finally {
+      await runtime.close();
+    }
   }
 });

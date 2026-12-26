@@ -215,7 +215,7 @@ test("сервер, до которого не достучаться, назв�
     ["ENOTFOUND", /Адрес сервера не найден: hcm\.example\.org/, /WTCTL_URL/],
     ["DEPTH_ZERO_SELF_SIGNED_CERT", /Сертификат сервера/, /NODE_EXTRA_CA_CERTS/],
     ["ERR_SSL_WRONG_VERSION_NUMBER", /защищённое соединение/, /https/],
-    ["ECONNRESET", /оборвалось/, /повторить/],
+    ["ECONNRESET", /оборвалось/, /Не повторять серию вызовов вслепую/],
   ];
   for (const [code, message, hint] of cases) {
     const runtime = new HcmRuntime({

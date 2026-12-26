@@ -948,3 +948,161 @@ test("запись на диск в MCP идёт через hcm_api_write (ил�
     rmSync(directory, { recursive: true, force: true });
   }
 });
+
+test("MCP усиливает подсказку при серии сетевых PLATFORM_HTTP, не блокирует вызовы и сбрасывает счётчик после ответа сервера", async () => {
+  type Mode =
+    | "network"
+    | "http503"
+    | "batchNetwork"
+    | "checkFailed"
+    | "writeDisabled"
+    | "localScript"
+    | "http500"
+    | "ok";
+  let mode: Mode = "network";
+  const runtime: RuntimePort = {
+    listOperations: () => ({ operations: [], total: 0 }),
+    describe: () => ({
+      id: "runtime.status",
+      group: "runtime",
+      title: "Состояние",
+      effect: "read",
+      description: "",
+      inputSchema: {},
+    }),
+    getOperationEffect: (id) => (id === "objects.create" ? "write" : "read"),
+    call: async (id) => {
+      const meta = { operationId: id, connection: "test", durationMs: 0 };
+      if (mode === "network")
+        return {
+          ok: false,
+          error: {
+            code: "PLATFORM_HTTP",
+            message: "Сервер недоступен.",
+            hint: "Проверить связь через runtime.status.",
+          },
+          meta,
+        };
+      if (mode === "http503")
+        return {
+          ok: false,
+          error: {
+            code: "PLATFORM_HTTP",
+            message: "Сервер недоступен (HTTP 503).",
+            hint: "Проверить связь через runtime.status.",
+            details: { status: 503 },
+          },
+          meta,
+        };
+      if (mode === "batchNetwork")
+        return {
+          ok: false,
+          error: { code: "BATCH_FAILED", message: "Шаг пакета не выполнен.", hint: "См. results." },
+          data: {
+            results: [
+              {
+                ok: false,
+                error: { code: "PLATFORM_HTTP", message: "Нет связи.", hint: "runtime.status" },
+                meta: { operationId: "runtime.status", connection: "test", durationMs: 0 },
+              },
+            ],
+          },
+          meta,
+        };
+      if (mode === "checkFailed")
+        return {
+          ok: false,
+          error: {
+            code: "CHECK_FAILED",
+            message: "Проверка подключения не пройдена: login.",
+            hint: "Проверить связь через runtime.status.",
+          },
+          data: {
+            checks: [
+              { name: "login", result: "failed", reason: "Нет связи: проверить runtime.status." },
+            ],
+          },
+          meta,
+        };
+      if (mode === "writeDisabled")
+        return {
+          ok: false,
+          error: { code: "WRITE_DISABLED", message: "Запись запрещена." },
+          meta,
+        };
+      if (mode === "localScript")
+        return {
+          ok: false,
+          error: {
+            code: "SCRIPT_FAILED",
+            message: "ES6",
+            mutationOutcome: "not_sent",
+            details: { line: 1, token: "let" },
+          },
+          meta,
+        };
+      if (mode === "http500")
+        return {
+          ok: false,
+          error: {
+            code: "PLATFORM_HTTP",
+            message: "Сервер отклонил запрос (HTTP 500).",
+            hint: "Обычная причина.",
+            details: { status: 500 },
+          },
+          meta,
+        };
+      return { ok: true, data: { ok: true }, meta };
+    },
+    close: async () => undefined,
+  };
+  const tools = new HcmMcpTools(runtime);
+
+  const first = structured(await tools.invoke("hcm_status", {}));
+  assert.doesNotMatch(first.error?.hint ?? "", /Уже несколько запросов подряд/);
+  assert.match(first.error?.hint ?? "", /hcm_status/);
+
+  // Локальные операции, локальные отказы и CHECK_FAILED не сбрасывают счётчик сетевой аварии.
+  await tools.invoke("hcm_api_list", {});
+  await tools.invoke("hcm_api_read", { operationId: "objects.create", args: {} });
+  mode = "writeDisabled";
+  await tools.invoke("hcm_object_create", { type: "group", data: { name: "x" } });
+  mode = "localScript";
+  await tools.invoke("hcm_script", { code: "let x = 1;" });
+  mode = "checkFailed";
+  const checkRes = structured(await tools.invoke("hcm_check", {}));
+  assert.match(checkRes.error?.hint ?? "", /hcm_status/);
+  assert.match(
+    (checkRes.data as { checks: { reason: string }[] }).checks[0]!.reason ?? "",
+    /hcm_status/,
+  );
+
+  mode = "http503";
+  const second = structured(await tools.invoke("hcm_types", {}));
+  assert.match(
+    second.error?.hint ?? "",
+    /Уже несколько запросов подряд не получили ответа от сервера/,
+  );
+
+  // Сетевой сбой внутри runtime.batch тоже эскалируется.
+  mode = "batchNetwork";
+  const batchErr = structured(
+    await tools.invoke("hcm_api_read", { operationId: "runtime.batch", args: {} }),
+  );
+  assert.match(
+    batchErr.error?.hint ?? "",
+    /Уже несколько запросов подряд не получили ответа от сервера/,
+  );
+
+  // HTTP 500 значит, что сервер ответил — счётчик сбрасывается и эскалации нет.
+  mode = "http500";
+  const server500 = structured(await tools.invoke("hcm_schema", { url: "x-local://wtv/x.xmd" }));
+  assert.doesNotMatch(server500.error?.hint ?? "", /Уже несколько запросов подряд/);
+
+  // Первый сетевой сбой после ответа сервера снова без префикса, а восстановление не заблокировано.
+  mode = "network";
+  const afterReset = structured(await tools.invoke("hcm_status", {}));
+  assert.doesNotMatch(afterReset.error?.hint ?? "", /Уже несколько запросов подряд/);
+  mode = "ok";
+  assert.equal(structured(await tools.invoke("hcm_status", {})).ok, true);
+});

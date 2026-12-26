@@ -72,32 +72,45 @@ export function strictResponse(response: unknown): {
   return { rpc, result: object(wrapper(wrapper(rpc.xml, "ResultData"), "Result")) };
 }
 
+const SCRIPT_VALUE_HINT =
+  "В RESULT возвращать только простые значения, массивы и обычные объекты: строки как x + '' (не String()), даты через StrDate(d) или StrXmlDate(d), элементы и документы XML (XmElem, XmDoc) как отдельные поля или elem.Xml.";
+
 /** Сохраняет скалярные значения как записаны, в том числе каждое 64-битное целое и дату. */
 export function decodeRpcValue(value: unknown, depth = 0): unknown {
-  if (depth > 64) throw new HcmError("SCRIPT_RESPONSE", "Результат вложен глубже 64 уровней.");
+  if (depth > 64)
+    throw new HcmError("SCRIPT_RESPONSE", "Результат вложен глубже 64 уровней.", SCRIPT_VALUE_HINT);
   if (value === null || typeof value !== "object" || Array.isArray(value))
-    throw new HcmError("SCRIPT_RESPONSE", "В результате нет элемента с VALUE-TYPE.");
+    throw new HcmError(
+      "SCRIPT_RESPONSE",
+      "В результате нет элемента с VALUE-TYPE.",
+      SCRIPT_VALUE_HINT,
+    );
   const node = value as Record<string, unknown>;
   const typeValue = node["@_VALUE-TYPE"];
   if (typeof typeValue !== "string" || typeValue === "")
     throw new HcmError(
       "SCRIPT_RESPONSE",
       "В результате есть элемент XML без типа.",
-      "Возвращать можно простые значения, массивы и обычные объекты. Элементы и документы XML (XmElem, XmDoc) нужно превращать в строку в самом коде. Ответ сервера как есть покажет web.rpc.call.",
+      SCRIPT_VALUE_HINT,
     );
   const type = typeValue.toLowerCase();
   const children = Object.keys(node).filter((key) => !key.startsWith("@_") && key !== "#text");
   const text = node["#text"] ?? "";
   if (typeof text !== "string")
-    throw new HcmError("SCRIPT_RESPONSE", "Значение в результате — не текст.");
+    throw new HcmError("SCRIPT_RESPONSE", "Значение в результате — не текст.", SCRIPT_VALUE_HINT);
   if (["array", "object", "null", "undefined"].includes(type) && text.trim() !== "")
     throw new HcmError(
       "SCRIPT_RESPONSE",
       "В массиве, объекте или null результата есть посторонний текст.",
+      SCRIPT_VALUE_HINT,
     );
   if (type === "array") {
     if (children.some((key) => key !== "e"))
-      throw new HcmError("SCRIPT_RESPONSE", "В массиве результата есть посторонние элементы.");
+      throw new HcmError(
+        "SCRIPT_RESPONSE",
+        "В массиве результата есть посторонние элементы.",
+        SCRIPT_VALUE_HINT,
+      );
     const items = node.e === undefined ? [] : Array.isArray(node.e) ? node.e : [node.e];
     return items.map((item) => decodeRpcValue(item, depth + 1));
   }
@@ -106,17 +119,25 @@ export function decodeRpcValue(value: unknown, depth = 0): unknown {
   }
   if (type === "null" || type === "undefined") {
     if (children.length !== 0)
-      throw new HcmError("SCRIPT_RESPONSE", "В значении null результата есть вложенные элементы.");
+      throw new HcmError(
+        "SCRIPT_RESPONSE",
+        "В значении null результата есть вложенные элементы.",
+        SCRIPT_VALUE_HINT,
+      );
     return null;
   }
   if (!["string", "integer", "real", "bool", "date"].includes(type))
     throw new HcmError(
       "SCRIPT_RESPONSE",
       "В результате есть значение неподдерживаемого типа (VALUE-TYPE).",
-      "Возвращать можно простые значения, массивы и обычные объекты. Элементы и документы XML (XmElem, XmDoc) нужно превращать в строку в самом коде. Ответ сервера как есть покажет web.rpc.call.",
+      SCRIPT_VALUE_HINT,
     );
   if (children.length !== 0)
-    throw new HcmError("SCRIPT_RESPONSE", "В простом значении результата есть вложенные элементы.");
+    throw new HcmError(
+      "SCRIPT_RESPONSE",
+      "В простом значении результата есть вложенные элементы.",
+      SCRIPT_VALUE_HINT,
+    );
   return text;
 }
 

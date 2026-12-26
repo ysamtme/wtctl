@@ -262,20 +262,17 @@ export class HcmRuntime implements RuntimePort {
     error: unknown,
     state: OperationCall = { outcome: new WriteOutcome(), effect: "read" },
   ): OperationResult {
-    // Сервер пишет отклонённый запрос или упавший скрипт в свой лог.
+    const verdict = state.outcome.verdict(state.effect, error);
+    // Сервер пишет отклонённый запрос или упавший на сервере код в свой лог.
+    // Локальный отказ до отправки (нет executionId) на сервер не ходил.
     if (
       (error instanceof WsHcmApiError && error.status === 500) ||
       (error instanceof HcmError &&
-        (error.code === "SCRIPT_FAILED" || error.code === "UPLOAD_REFUSED"))
+        ((error.code === "SCRIPT_FAILED" && verdict.ids.executionId !== undefined) ||
+          error.code === "UPLOAD_REFUSED"))
     )
       this.logs.serverWroteLog();
-    return this.replies.failure(
-      id,
-      start,
-      error,
-      state.outcome.verdict(state.effect, error),
-      state,
-    );
+    return this.replies.failure(id, start, error, verdict, state);
   }
   close(): Promise<void> {
     if (this.closePromise) return this.closePromise;

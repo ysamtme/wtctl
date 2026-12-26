@@ -83,6 +83,303 @@ function paramsJson(params: unknown): string {
   }
 }
 
+const ES6_DECLARATION_BOUNDARY_WORDS = new Set(["else", "do"]);
+const ES6_NON_DECLARATION_PREV_WORDS = new Set([
+  "var",
+  "function",
+  "catch",
+  "typeof",
+  "throw",
+  "case",
+  "in",
+  "new",
+  "delete",
+  "void",
+]);
+const ES6_KEYWORDS_NOT_BINDING = new Set([
+  "in",
+  "instanceof",
+  "of",
+  "typeof",
+  "void",
+  "delete",
+  "new",
+  "return",
+  "throw",
+  "if",
+  "else",
+  "for",
+  "while",
+  "do",
+  "switch",
+  "case",
+  "default",
+  "break",
+  "continue",
+  "try",
+  "catch",
+  "finally",
+  "function",
+  "var",
+  "true",
+  "false",
+  "null",
+  "this",
+  "with",
+]);
+const EXPR_CONTINUATION_CHARS = new Set([
+  "=",
+  ",",
+  "?",
+  "+",
+  "-",
+  "*",
+  "/",
+  "%",
+  "&",
+  "|",
+  "^",
+  "!",
+  "~",
+  "<",
+  ">",
+  "[",
+  "(",
+]);
+
+function isIdentStart(ch: string): boolean {
+  return (ch >= "a" && ch <= "z") || (ch >= "A" && ch <= "Z") || ch === "_" || ch === "$";
+}
+
+function isIdentPart(ch: string): boolean {
+  return isIdentStart(ch) || (ch >= "0" && ch <= "9");
+}
+
+/**
+ * Пропускает пробелы, табы и блочные комментарии без переноса строки, возвращая индекс
+ * следующего значимого символа на той же строке или -1, если встретился перенос строки / конец.
+ */
+function nextSameLineToken(source: string, start: number): number {
+  let index = start;
+  while (index < source.length) {
+    const ch = source[index]!;
+    if (ch === " " || ch === "\t" || ch === "\f" || ch === "\v") {
+      index++;
+      continue;
+    }
+    if (ch === "/" && source[index + 1] === "*") {
+      const end = source.indexOf("*/", index + 2);
+      if (end < 0) return -1;
+      const nl = source.indexOf("\n", index + 2);
+      const cr = source.indexOf("\r", index + 2);
+      if ((nl >= 0 && nl < end) || (cr >= 0 && cr < end)) return -1;
+      index = end + 2;
+      continue;
+    }
+    if (ch === "\n" || ch === "\r") return -1;
+    return index;
+  }
+  return -1;
+}
+
+/**
+ * Ищет неподдерживаемые движком SP-XML конструкции ES6 (объявления `let`/`const` и стрелочные
+ * функции `=>`) вне комментариев и строковых/шаблонных литералов.
+ * @internal
+ */
+export function findUnsupportedEs6(
+  code: string,
+): { readonly token: "let" | "const" | "=>"; readonly line: number } | undefined {
+  let line = 1;
+  let prevChar = "";
+  let prevWord = "";
+  let prevContinuesExpr = false;
+  let hadNewline = true;
+  // Глубина фигурных скобок внутри вложенных выражений ${...} шаблонных строк.
+  const templateBraceDepths: number[] = [];
+
+  const scanTemplateText = (start: number): number => {
+    let i = start;
+    while (i < code.length) {
+      const ch = code[i]!;
+      if (ch === "\\") {
+        if (code[i + 1] === "\n") line++;
+        i += 2;
+        continue;
+      }
+      if (ch === "\n") {
+        line++;
+        i++;
+        continue;
+      }
+      if (ch === "`") {
+        prevChar = "`";
+        prevWord = "";
+        prevContinuesExpr = false;
+        hadNewline = false;
+        return i + 1;
+      }
+      if (ch === "$" && code[i + 1] === "{") {
+        templateBraceDepths.push(0);
+        prevChar = "{";
+        prevWord = "";
+        prevContinuesExpr = false;
+        hadNewline = false;
+        return i + 2;
+      }
+      i++;
+    }
+    return i;
+  };
+
+  for (let i = 0; i < code.length;) {
+    const ch = code[i]!;
+    if (ch === "\n") {
+      line++;
+      hadNewline = true;
+      i++;
+      continue;
+    }
+    if (ch === " " || ch === "\t" || ch === "\r" || ch === "\f" || ch === "\v") {
+      i++;
+      continue;
+    }
+    if (ch === "/" && code[i + 1] === "/") {
+      i += 2;
+      while (i < code.length && code[i] !== "\n") i++;
+      continue;
+    }
+    if (ch === "/" && code[i + 1] === "*") {
+      i += 2;
+      while (i < code.length && !(code[i] === "*" && code[i + 1] === "/")) {
+        if (code[i] === "\n") {
+          line++;
+          hadNewline = true;
+        }
+        i++;
+      }
+      i = i < code.length ? i + 2 : i;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      const quote = ch;
+      i++;
+      while (i < code.length) {
+        const current = code[i]!;
+        if (current === "\\") {
+          if (code[i + 1] === "\n") line++;
+          i += 2;
+          continue;
+        }
+        if (current === "\n") line++;
+        i++;
+        if (current === quote) break;
+      }
+      prevChar = quote;
+      prevWord = "";
+      prevContinuesExpr = false;
+      hadNewline = false;
+      continue;
+    }
+    if (ch === "`") {
+      i = scanTemplateText(i + 1);
+      continue;
+    }
+    if (ch === "{" && templateBraceDepths.length > 0) {
+      templateBraceDepths[templateBraceDepths.length - 1]!++;
+      prevChar = "{";
+      prevWord = "";
+      prevContinuesExpr = false;
+      hadNewline = false;
+      i++;
+      continue;
+    }
+    if (ch === "}" && templateBraceDepths.length > 0) {
+      const top = templateBraceDepths[templateBraceDepths.length - 1]!;
+      if (top === 0) {
+        templateBraceDepths.pop();
+        i = scanTemplateText(i + 1);
+        continue;
+      }
+      templateBraceDepths[templateBraceDepths.length - 1] = top - 1;
+      prevChar = "}";
+      prevWord = "";
+      prevContinuesExpr = false;
+      hadNewline = false;
+      i++;
+      continue;
+    }
+    if (ch === "=" && code[i + 1] === ">") {
+      return { token: "=>", line };
+    }
+    // Постфиксные/префиксные ++ и -- не считаются продолжением бинарного оператора через перенос строки.
+    if ((ch === "+" || ch === "-") && code[i + 1] === ch) {
+      prevChar = ch;
+      prevWord = "";
+      prevContinuesExpr = false;
+      hadNewline = false;
+      i += 2;
+      continue;
+    }
+    if (isIdentStart(ch)) {
+      const start = i;
+      i++;
+      while (i < code.length && isIdentPart(code[i]!)) i++;
+      const word = code.slice(start, i);
+      if ((word === "let" || word === "const") && prevChar !== ".") {
+        const atBoundary =
+          prevChar === "" ||
+          prevChar === ";" ||
+          prevChar === "{" ||
+          prevChar === "}" ||
+          prevChar === "(" ||
+          prevChar === ")" ||
+          prevChar === ":" ||
+          ES6_DECLARATION_BOUNDARY_WORDS.has(prevWord) ||
+          (hadNewline && !prevContinuesExpr && !ES6_NON_DECLARATION_PREV_WORDS.has(prevWord));
+        const nextIndex = i < code.length ? nextSameLineToken(code, i) : -1;
+        const nextChar = nextIndex >= 0 ? code[nextIndex]! : "";
+        if (atBoundary && nextIndex >= i) {
+          if (nextIndex > i && isIdentStart(nextChar)) {
+            let end = nextIndex + 1;
+            while (end < code.length && isIdentPart(code[end]!)) end++;
+            const nextWord = code.slice(nextIndex, end);
+            if (!ES6_KEYWORDS_NOT_BINDING.has(nextWord)) {
+              return { token: word, line };
+            }
+          } else if (nextChar === "{") {
+            return { token: word, line };
+          } else if (nextIndex > i && nextChar === "[") {
+            // Отличаем деструктуризацию `let [a, b] = ...` от индексации `const [0]` в выражении.
+            const inside = nextSameLineToken(code, nextIndex + 1);
+            const insideChar = inside >= 0 ? code[inside]! : "";
+            if (
+              isIdentStart(insideChar) ||
+              insideChar === "{" ||
+              insideChar === "[" ||
+              insideChar === "," ||
+              insideChar === "."
+            ) {
+              return { token: word, line };
+            }
+          }
+        }
+      }
+      prevChar = word[word.length - 1]!;
+      prevWord = word;
+      prevContinuesExpr = false;
+      hadNewline = false;
+      continue;
+    }
+    prevChar = ch;
+    prevWord = "";
+    prevContinuesExpr = EXPR_CONTINUATION_CHARS.has(ch);
+    hadNewline = false;
+    i++;
+  }
+  return undefined;
+}
+
 /**
  * Существующий RPC Administrator получает несохранённый XmElem с приложенной штатной формой.
  * @internal
@@ -94,13 +391,25 @@ export function prepareScript(
   request: Record<string, unknown>;
   executionId: string;
 } {
+  const source = requiredString(value, "code");
+  const es6 = findUnsupportedEs6(source);
+  if (es6) {
+    const what = es6.token === "=>" ? "стрелочная функция (=>)" : `объявление ${es6.token}`;
+    throw new HcmError(
+      "SCRIPT_FAILED",
+      `В коде SP-XML Script на строке ${es6.line} использована неподдерживаемая конструкция ES6: ${what}.`,
+      "Код не отправлялся на сервер: данные не менялись. В SP-XML Script для переменных используется var, вместо стрелочных функций — именованные функции function name(…) { … } или циклы for.",
+      { line: es6.line, token: es6.token },
+      "not_sent",
+    );
+  }
   // Base64 защищает любой текст от правил строк языка; та же строка сохраняет номера
   // строк кода вызывающего в сообщениях об ошибках.
   const code =
     (params === undefined
       ? ""
       : `var PARAMS = ParseJson(DecodeCharset(Base64Decode("${Buffer.from(paramsJson(params)).toString("base64")}"), "utf-8")); `) +
-    requiredString(value, "code");
+    source;
   const marker = `hcm_inline_${randomUUID().replaceAll("-", "")}`;
   const xml = `<remote_collection SPXML-FORM="${FORM}" SPXML-FORM-ELEM="remote_collection"><code>${marker}</code><name>${marker}</name><use_cache>0</use_cache><script>${escapeXml(code)}</script></remote_collection>`;
   return { request: { target: TARGET, args: [{ lexicalValue: { xml } }] }, executionId: marker };
@@ -705,6 +1014,28 @@ export function scriptRequest(value: unknown, params?: unknown): Record<string, 
   return prepareScript(value, params).request;
 }
 
+function scriptFailureAdvice(reason: string): string {
+  if (/^Unknown object property:\s*length\b/im.test(reason)) {
+    return 'У результата XQuery нет свойства length (использовать ArrayCount). Имена полей и методов формы показывает schema.get (include:["methods"]), функции библиотек — rpc.list и rpc.describe; не подбирать их повторными запусками.';
+  }
+  if (/^(?:Unknown object property|Unknown method|Unknown member)\b/im.test(reason)) {
+    return 'Имена полей и методов формы показывает schema.get (include:["methods"]), функции библиотек и их код — rpc.list и rpc.describe; не подбирать их повторными запусками.';
+  }
+  if (
+    /^(?:let|const)\s+not defined\b/im.test(reason) ||
+    /^JavaScript syntax error\./im.test(reason)
+  ) {
+    return "В SP-XML Script используется var; let, const и стрелочные функции (=>) не поддерживаются.";
+  }
+  if (/^[A-Za-z_$][\w$]*\(\)\s+not defined\b/im.test(reason)) {
+    return "Проверить имя и код функции библиотеки через rpc.list и rpc.describe; не подбирать имена повторными запусками.";
+  }
+  if (/^Result is not an array\b/im.test(reason)) {
+    return "Нужно присвоить RESULT массив (например, RESULT = []), даже когда возвращать нечего.";
+  }
+  return "";
+}
+
 /**
  * Успешного транспорта мало: коллекция может сообщить о пойманной ошибке скрипта.
  * @internal
@@ -739,14 +1070,15 @@ export function scriptResult(response: unknown, executionId: string): ScriptData
     // Ошибка выполнения, в том числе синтаксическая из eval() или throw с тем же текстом, несёт
     // кадры вызовов в скобках.
     const unread = /^JavaScript syntax error\.\nUnknown source,\s+line \d+$/.test(reason);
-    const where = reason === "" ? "" : "Сообщение сервера — в details.scriptError. ";
+    const where = reason === "" ? "" : "Сообщение сервера — в details.scriptError.";
+    const advice = scriptFailureAdvice(reason);
+    const outcome = unread
+      ? "Код не разобран и не выполнялся: данные не менялись."
+      : "Код выполнялся до ошибки. Если он только читал, его можно повторить после исправления; если менял данные — сначала проверить их.";
     throw new HcmError(
       "SCRIPT_FAILED",
       "Сервер сообщил об ошибке в коде SP-XML Script.",
-      unread
-        ? where + "Код не разобран и не выполнялся: данные не менялись."
-        : where +
-            "Код выполнялся до ошибки. Если он только читал, его можно повторить; если менял данные — сначала проверить их.",
+      [where, advice, outcome].filter(Boolean).join(" "),
       reason === "" ? undefined : { scriptError: reason },
       unread ? "not_sent" : "indeterminate",
     );

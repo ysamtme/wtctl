@@ -23,7 +23,8 @@ export const schemaOperations = [
       include: { type: "array", items: { type: "string", enum: ["methods"] } },
       language: string,
     }),
-    usualCause: "формы по этому адресу нет",
+    usualCause:
+      "формы по этому адресу нет или имя типа указано неверно; точные имена типов и каталогов показывает schema.types",
     run: (context, args) => context.schema.get(args as SchemaInput, context.pageBytes),
   }),
   operation({

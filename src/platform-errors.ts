@@ -13,17 +13,36 @@ function refusalHint(cause: string | undefined): string {
 
 const ADDRESS_HINT =
   "Проверить адрес и порт подключения: WTCTL_URL или baseUrl в файле подключений.";
-function network(reason: NetworkFailure, address: string, host: string): FailureText {
+const NO_BLIND_RETRY_HINT =
+  "Не повторять серию вызовов вслепую: проверить связь (сеть, VPN, запущен ли сервер) через runtime.status и при отказе сообщить пользователю.";
+const NO_BLIND_RETRY_STATUS_HINT =
+  "Не повторять серию вызовов вслепую: проверить сеть, VPN или запущен ли сервер и сообщить пользователю.";
+function network(
+  reason: NetworkFailure,
+  address: string,
+  host: string,
+  statusCheck: boolean,
+): FailureText {
+  const retryHint = statusCheck ? NO_BLIND_RETRY_STATUS_HINT : NO_BLIND_RETRY_HINT;
+  const refusedRetryHint = statusCheck
+    ? "Не повторять серию вызовов вслепую: проверить сеть или VPN и сообщить пользователю."
+    : "Не повторять серию вызовов вслепую: проверить связь (сеть, VPN) через runtime.status и при отказе сообщить пользователю.";
   switch (reason) {
     case "refused":
       return {
         message: `Сервер ${address} не отвечает: соединение отклонено.`,
-        hint: `Проверить, что сервер запущен. ${ADDRESS_HINT}`,
+        hint: `Проверить, что сервер запущен. ${ADDRESS_HINT} ${refusedRetryHint}`,
       };
     case "unknown_host":
-      return { message: `Адрес сервера не найден: ${host}.`, hint: ADDRESS_HINT };
+      return {
+        message: `Адрес сервера не найден: ${host}.`,
+        hint: `${ADDRESS_HINT} ${retryHint}`,
+      };
     case "unreachable":
-      return { message: `Сервер ${address} недоступен по сети.`, hint: ADDRESS_HINT };
+      return {
+        message: `Сервер ${address} недоступен по сети.`,
+        hint: `${ADDRESS_HINT} ${retryHint}`,
+      };
     case "certificate":
       return {
         message: `Сертификат сервера ${address} не прошёл проверку.`,
@@ -44,19 +63,19 @@ function network(reason: NetworkFailure, address: string, host: string): Failure
     case "timeout":
       return {
         message: `Сервер ${address} не ответил за отведённое время.`,
-        hint: "Проверить, что сервер работает. Для долгих операций увеличить timeoutMs подключения.",
+        hint: `Проверить, что сервер работает. Для долгих операций увеличить timeoutMs подключения. ${retryHint}`,
       };
     case "reset":
       return {
         message: `Соединение с ${address} оборвалось.`,
-        hint: "Проверить, что сервер работает, и повторить.",
+        hint: `Проверить, что сервер работает. ${retryHint}`,
       };
     case "aborted":
       return { message: `Запрос к ${address} прерван.` };
     default:
       return {
         message: `Запрос к ${address} не выполнен: нет связи с сервером.`,
-        hint: `Проверить, что сервер запущен. ${ADDRESS_HINT}`,
+        hint: `Проверить, что сервер запущен. ${ADDRESS_HINT} ${retryHint}`,
       };
   }
 }
@@ -70,7 +89,9 @@ export function platformFailure(
   baseUrl: string,
   usualCause?: string,
   indeterminate = false,
+  statusCheck = false,
 ): FailureText {
+  const retryHint = statusCheck ? NO_BLIND_RETRY_STATUS_HINT : NO_BLIND_RETRY_HINT;
   let address = baseUrl.replace(/\/+$/, "");
   let host = address;
   try {
@@ -88,7 +109,7 @@ export function platformFailure(
         typeof error.details?.network === "string"
           ? (error.details.network as NetworkFailure)
           : "reset";
-      const text = network(reason, address, host);
+      const text = network(reason, address, host, statusCheck);
       if (!indeterminate) return text;
       return {
         message: text.message,
@@ -128,7 +149,9 @@ export function platformFailure(
   if (status === 502 || status === 503 || status === 504)
     return {
       message: `Сервер недоступен (HTTP ${status}).`,
-      hint: "Так отвечает промежуточный сервер, когда сам сервер WebSoft HCM остановлен или перегружен.",
+      hint: indeterminate
+        ? `Запрос на запись ушёл, а промежуточный сервер ответил HTTP ${status}: проверить, прошла ли запись, прежде чем повторять. ${retryHint}`
+        : `Так отвечает промежуточный сервер, когда сам сервер WebSoft HCM остановлен или перегружен. ${retryHint}`,
     };
   if (error.requestSent === false) return { message: error.message };
   if (status >= 200 && status < 300)

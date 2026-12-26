@@ -77,6 +77,25 @@ export function errorInFrontendTerms(result: OperationResult, frontend: Frontend
         ),
       },
     };
+  // В отчёте проверки подключения причина шага тоже называет операции клиента.
+  const checks = (result.data as { checks?: unknown } | null | undefined)?.checks;
+  if (result.meta.operationId === "runtime.check" && Array.isArray(checks))
+    result = {
+      ...result,
+      data: {
+        ...(result.data as object),
+        checks: checks.map((item: unknown) =>
+          item &&
+          typeof item === "object" &&
+          typeof (item as { reason?: unknown }).reason === "string"
+            ? {
+                ...(item as object),
+                reason: renamed((item as { reason: string }).reason, frontend),
+              }
+            : item,
+        ),
+      },
+    };
   // Подсказка в ответе называет операции для продолжения; вызывающий знает их по своим именам.
   const stored = result.data as { hint?: unknown } | null | undefined;
   if (typeof stored?.hint === "string")
