@@ -7,7 +7,7 @@ import {
   operationSummary,
   operationTopic,
   unknownOperationHint
-} from "./chunk-T672SCY6.js";
+} from "./chunk-ECNLDFM4.js";
 
 // src/frontend-names.ts
 var NAMES = {
@@ -67,6 +67,20 @@ function errorInFrontendTerms(result, frontend) {
         ...result.data,
         results: steps.map(
           (step) => step && typeof step === "object" && step.meta ? errorInFrontendTerms(step, frontend) : step
+        )
+      }
+    };
+  const checks = result.data?.checks;
+  if (result.meta.operationId === "runtime.check" && Array.isArray(checks))
+    result = {
+      ...result,
+      data: {
+        ...result.data,
+        checks: checks.map(
+          (item) => item && typeof item === "object" && typeof item.reason === "string" ? {
+            ...item,
+            reason: renamed(item.reason, frontend)
+          } : item
         )
       }
     };
@@ -155,7 +169,7 @@ async function guide(topic = "start", local) {
       "В гайде нет такой темы.",
       `Темы: ${GUIDE_TOPICS.join(", ")}.`
     );
-  const { GUIDE_PAGES } = await import("./guide-texts-YQN6YVTG.js");
+  const { GUIDE_PAGES } = await import("./guide-texts-32BCZ432.js");
   const page = GUIDE_PAGES[index];
   return local && topic === "cli-sdk" ? { ...page, text: `${page.text}
 
@@ -238,7 +252,7 @@ function discoverOperations(list, filter) {
 }
 
 // src/version.ts
-var VERSION = "0.8.1";
+var VERSION = "0.8.2";
 
 export {
   errorInFrontendTerms,

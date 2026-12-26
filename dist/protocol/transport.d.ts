@@ -13,6 +13,8 @@ export interface SendOptions extends RequestOptions {
     allowStatuses?: readonly number[] | "any";
     redirect?: RequestRedirect;
 }
+/** Разбор URL без исключения; работает в Node 20.11, где ещё нет URL.parse. */
+export declare function parseUrl(input: string, base?: string | URL): URL | null;
 export declare class SessionCookie {
     #private;
     /** Значение cookie SessionID; undefined, если сессия ещё не выдала SessionID. */

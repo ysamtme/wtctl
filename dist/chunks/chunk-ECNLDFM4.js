@@ -16,7 +16,7 @@ import {
   prepare,
   schema,
   string
-} from "./chunk-VCNJKZJ7.js";
+} from "./chunk-O4SU4I6F.js";
 import {
   ArgumentError,
   WebSocketHeartbeatError,
@@ -34,7 +34,7 @@ import {
   rawXml,
   validateDbName,
   validatePlatformXmlSource
-} from "./chunk-JZ7VTFSJ.js";
+} from "./chunk-LX7NOYWD.js";
 
 // src/errors.ts
 var HcmError = class extends Error {
@@ -729,31 +729,42 @@ function strictResponse(response) {
   exactKeys(rpc, ["xml", "valueType", "lexicalValue"]);
   return { rpc, result: object3(wrapper(wrapper(rpc.xml, "ResultData"), "Result")) };
 }
+var SCRIPT_VALUE_HINT = "В RESULT возвращать только простые значения, массивы и обычные объекты: строки как x + '' (не String()), даты через StrDate(d) или StrXmlDate(d), элементы и документы XML (XmElem, XmDoc) как отдельные поля или elem.Xml.";
 function decodeRpcValue(value, depth = 0) {
-  if (depth > 64) throw new HcmError("SCRIPT_RESPONSE", "Результат вложен глубже 64 уровней.");
+  if (depth > 64)
+    throw new HcmError("SCRIPT_RESPONSE", "Результат вложен глубже 64 уровней.", SCRIPT_VALUE_HINT);
   if (value === null || typeof value !== "object" || Array.isArray(value))
-    throw new HcmError("SCRIPT_RESPONSE", "В результате нет элемента с VALUE-TYPE.");
+    throw new HcmError(
+      "SCRIPT_RESPONSE",
+      "В результате нет элемента с VALUE-TYPE.",
+      SCRIPT_VALUE_HINT
+    );
   const node = value;
   const typeValue = node["@_VALUE-TYPE"];
   if (typeof typeValue !== "string" || typeValue === "")
     throw new HcmError(
       "SCRIPT_RESPONSE",
       "В результате есть элемент XML без типа.",
-      "Возвращать можно простые значения, массивы и обычные объекты. Элементы и документы XML (XmElem, XmDoc) нужно превращать в строку в самом коде. Ответ сервера как есть покажет web.rpc.call."
+      SCRIPT_VALUE_HINT
     );
   const type = typeValue.toLowerCase();
   const children2 = Object.keys(node).filter((key) => !key.startsWith("@_") && key !== "#text");
   const text3 = node["#text"] ?? "";
   if (typeof text3 !== "string")
-    throw new HcmError("SCRIPT_RESPONSE", "Значение в результате — не текст.");
+    throw new HcmError("SCRIPT_RESPONSE", "Значение в результате — не текст.", SCRIPT_VALUE_HINT);
   if (["array", "object", "null", "undefined"].includes(type) && text3.trim() !== "")
     throw new HcmError(
       "SCRIPT_RESPONSE",
-      "В массиве, объекте или null результата есть посторонний текст."
+      "В массиве, объекте или null результата есть посторонний текст.",
+      SCRIPT_VALUE_HINT
     );
   if (type === "array") {
     if (children2.some((key) => key !== "e"))
-      throw new HcmError("SCRIPT_RESPONSE", "В массиве результата есть посторонние элементы.");
+      throw new HcmError(
+        "SCRIPT_RESPONSE",
+        "В массиве результата есть посторонние элементы.",
+        SCRIPT_VALUE_HINT
+      );
     const items = node.e === void 0 ? [] : Array.isArray(node.e) ? node.e : [node.e];
     return items.map((item) => decodeRpcValue(item, depth + 1));
   }
@@ -762,17 +773,25 @@ function decodeRpcValue(value, depth = 0) {
   }
   if (type === "null" || type === "undefined") {
     if (children2.length !== 0)
-      throw new HcmError("SCRIPT_RESPONSE", "В значении null результата есть вложенные элементы.");
+      throw new HcmError(
+        "SCRIPT_RESPONSE",
+        "В значении null результата есть вложенные элементы.",
+        SCRIPT_VALUE_HINT
+      );
     return null;
   }
   if (!["string", "integer", "real", "bool", "date"].includes(type))
     throw new HcmError(
       "SCRIPT_RESPONSE",
       "В результате есть значение неподдерживаемого типа (VALUE-TYPE).",
-      "Возвращать можно простые значения, массивы и обычные объекты. Элементы и документы XML (XmElem, XmDoc) нужно превращать в строку в самом коде. Ответ сервера как есть покажет web.rpc.call."
+      SCRIPT_VALUE_HINT
     );
   if (children2.length !== 0)
-    throw new HcmError("SCRIPT_RESPONSE", "В простом значении результата есть вложенные элементы.");
+    throw new HcmError(
+      "SCRIPT_RESPONSE",
+      "В простом значении результата есть вложенные элементы.",
+      SCRIPT_VALUE_HINT
+    );
   return text3;
 }
 function rpcValue(response) {
@@ -2455,6 +2474,10 @@ var usualFormUrl = (type) => `x-local://wtv/wtv_${type}.xmd`;
 var udtDocumentFormUrl = (type) => `x-local://udt/udt_${type}.xmd`;
 var isUdtForm = (value) => text2(value).startsWith("x-local://udt/");
 var customUnreadable = "Документ с настраиваемыми полями прочитать не удалось: настраиваемых полей в ответе нет.";
+function isFormMissingError(error) {
+  if (error instanceof WsHcmApiError) return error.status === 500 || error.status === 404;
+  return !(error instanceof HcmError) && !(error instanceof ArgumentError);
+}
 function remembered(cache, key, ttlMs, now, read) {
   const cached = cache.get(key);
   if (cached && cached.expires > now()) return cached.value;
@@ -2562,7 +2585,7 @@ var SchemaReader = class _SchemaReader {
       );
     });
   }
-  unknownType(info, type, declared = []) {
+  unknownType(info, type, declared = [], excludeSelfRow = false) {
     const catalogs = this.catalogs(info);
     const types = [
       ...catalogs.map((item) => text2(item.object_type)),
@@ -2573,7 +2596,9 @@ var SchemaReader = class _SchemaReader {
       ...catalogs.filter((item) => item.id === type),
       ...catalogs.filter((item) => isSimilarName(text2(item.id), type))
     ].map((item) => text2(item.object_type)).concat(types.filter((item) => isSimilarName(item, type)));
-    const rows = catalogs.filter((item) => !text2(item.object_type) && text2(item.id).startsWith(type)).map((item) => text2(item.id)).slice(0, 3);
+    const rows = catalogs.filter(
+      (item) => !text2(item.object_type) && (!excludeSelfRow || text2(item.id) !== type) && text2(item.id).startsWith(type)
+    ).map((item) => text2(item.id)).slice(0, 3);
     return new HcmError(
       "UNKNOWN_TYPE",
       `На сервере нет типа объекта ${type}.`,
@@ -2737,6 +2762,7 @@ var SchemaReader = class _SchemaReader {
     try {
       await this.form(usual);
     } catch (error) {
+      if (!isFormMissingError(error)) throw error;
       const declared = info ? await this.declaredTypes(info) : [];
       url = text2(declared.find((item) => item.name === type)?.form_url);
       if (!url) throw error;
@@ -2819,14 +2845,19 @@ var SchemaReader = class _SchemaReader {
       if (byType !== void 0) formUrl = await this.typeFormUrl(byType);
       await this.form(formUrl);
     } catch (error) {
-      if (byType === void 0) throw error;
+      if (byType === void 0 || !isFormMissingError(error)) throw error;
       const declared = await this.declaredTypes(info);
       const alternative = text2(this.catalog(info, byType)?.form_url);
       if (!alternative || alternative === formUrl) {
-        throw this.unknownType(info, byType, declared) ?? error;
+        throw this.unknownType(info, byType, declared, true) ?? error;
       }
       formUrl = alternative;
-      await this.form(formUrl);
+      try {
+        await this.form(formUrl);
+      } catch (altError) {
+        if (!isFormMissingError(altError)) throw altError;
+        throw this.unknownType(info, byType, declared, true) ?? altError;
+      }
       if (this.unknownType(info, byType, declared)) this.rememberFormUrl(byType, formUrl);
     }
     const samples = /* @__PURE__ */ new Map();
@@ -3054,17 +3085,27 @@ function refusalHint(cause) {
   return `${cause ? `Обычная причина: ${cause}. ` : ""}Причину сервер в ответе не сообщает. Строка о ней может быть в логе xhttp за сегодня (последние строки показывает logs.follow); отклонённый запрос часто строки не оставляет.`;
 }
 var ADDRESS_HINT = "Проверить адрес и порт подключения: WTCTL_URL или baseUrl в файле подключений.";
-function network(reason, address, host) {
+var NO_BLIND_RETRY_HINT = "Не повторять серию вызовов вслепую: проверить связь (сеть, VPN, запущен ли сервер) через runtime.status и при отказе сообщить пользователю.";
+var NO_BLIND_RETRY_STATUS_HINT = "Не повторять серию вызовов вслепую: проверить сеть, VPN или запущен ли сервер и сообщить пользователю.";
+function network(reason, address, host, statusCheck) {
+  const retryHint = statusCheck ? NO_BLIND_RETRY_STATUS_HINT : NO_BLIND_RETRY_HINT;
+  const refusedRetryHint = statusCheck ? "Не повторять серию вызовов вслепую: проверить сеть или VPN и сообщить пользователю." : "Не повторять серию вызовов вслепую: проверить связь (сеть, VPN) через runtime.status и при отказе сообщить пользователю.";
   switch (reason) {
     case "refused":
       return {
         message: `Сервер ${address} не отвечает: соединение отклонено.`,
-        hint: `Проверить, что сервер запущен. ${ADDRESS_HINT}`
+        hint: `Проверить, что сервер запущен. ${ADDRESS_HINT} ${refusedRetryHint}`
       };
     case "unknown_host":
-      return { message: `Адрес сервера не найден: ${host}.`, hint: ADDRESS_HINT };
+      return {
+        message: `Адрес сервера не найден: ${host}.`,
+        hint: `${ADDRESS_HINT} ${retryHint}`
+      };
     case "unreachable":
-      return { message: `Сервер ${address} недоступен по сети.`, hint: ADDRESS_HINT };
+      return {
+        message: `Сервер ${address} недоступен по сети.`,
+        hint: `${ADDRESS_HINT} ${retryHint}`
+      };
     case "certificate":
       return {
         message: `Сертификат сервера ${address} не прошёл проверку.`,
@@ -3085,23 +3126,24 @@ function network(reason, address, host) {
     case "timeout":
       return {
         message: `Сервер ${address} не ответил за отведённое время.`,
-        hint: "Проверить, что сервер работает. Для долгих операций увеличить timeoutMs подключения."
+        hint: `Проверить, что сервер работает. Для долгих операций увеличить timeoutMs подключения. ${retryHint}`
       };
     case "reset":
       return {
         message: `Соединение с ${address} оборвалось.`,
-        hint: "Проверить, что сервер работает, и повторить."
+        hint: `Проверить, что сервер работает. ${retryHint}`
       };
     case "aborted":
       return { message: `Запрос к ${address} прерван.` };
     default:
       return {
         message: `Запрос к ${address} не выполнен: нет связи с сервером.`,
-        hint: `Проверить, что сервер запущен. ${ADDRESS_HINT}`
+        hint: `Проверить, что сервер запущен. ${ADDRESS_HINT} ${retryHint}`
       };
   }
 }
-function platformFailure(error, baseUrl, usualCause, indeterminate = false) {
+function platformFailure(error, baseUrl, usualCause, indeterminate = false, statusCheck = false) {
+  const retryHint = statusCheck ? NO_BLIND_RETRY_STATUS_HINT : NO_BLIND_RETRY_HINT;
   let address = baseUrl.replace(/\/+$/, "");
   let host = address;
   try {
@@ -3114,7 +3156,7 @@ function platformFailure(error, baseUrl, usualCause, indeterminate = false) {
   if (status === void 0) {
     if (error.kind === "http") {
       const reason = typeof error.details?.network === "string" ? error.details.network : "reset";
-      const text3 = network(reason, address, host);
+      const text3 = network(reason, address, host, statusCheck);
       if (!indeterminate) return text3;
       return {
         message: text3.message,
@@ -3153,7 +3195,7 @@ function platformFailure(error, baseUrl, usualCause, indeterminate = false) {
   if (status === 502 || status === 503 || status === 504)
     return {
       message: `Сервер недоступен (HTTP ${status}).`,
-      hint: "Так отвечает промежуточный сервер, когда сам сервер WebSoft HCM остановлен или перегружен."
+      hint: indeterminate ? `Запрос на запись ушёл, а промежуточный сервер ответил HTTP ${status}: проверить, прошла ли запись, прежде чем повторять. ${retryHint}` : `Так отвечает промежуточный сервер, когда сам сервер WebSoft HCM остановлен или перегружен. ${retryHint}`
     };
   if (error.requestSent === false) return { message: error.message };
   if (status >= 200 && status < 300)
@@ -3510,8 +3552,281 @@ function paramsJson(params) {
     );
   }
 }
+var ES6_DECLARATION_BOUNDARY_WORDS = /* @__PURE__ */ new Set(["else", "do"]);
+var ES6_NON_DECLARATION_PREV_WORDS = /* @__PURE__ */ new Set([
+  "var",
+  "function",
+  "catch",
+  "typeof",
+  "throw",
+  "case",
+  "in",
+  "new",
+  "delete",
+  "void"
+]);
+var ES6_KEYWORDS_NOT_BINDING = /* @__PURE__ */ new Set([
+  "in",
+  "instanceof",
+  "of",
+  "typeof",
+  "void",
+  "delete",
+  "new",
+  "return",
+  "throw",
+  "if",
+  "else",
+  "for",
+  "while",
+  "do",
+  "switch",
+  "case",
+  "default",
+  "break",
+  "continue",
+  "try",
+  "catch",
+  "finally",
+  "function",
+  "var",
+  "true",
+  "false",
+  "null",
+  "this",
+  "with"
+]);
+var EXPR_CONTINUATION_CHARS = /* @__PURE__ */ new Set([
+  "=",
+  ",",
+  "?",
+  "+",
+  "-",
+  "*",
+  "/",
+  "%",
+  "&",
+  "|",
+  "^",
+  "!",
+  "~",
+  "<",
+  ">",
+  "[",
+  "("
+]);
+function isIdentStart(ch) {
+  return ch >= "a" && ch <= "z" || ch >= "A" && ch <= "Z" || ch === "_" || ch === "$";
+}
+function isIdentPart(ch) {
+  return isIdentStart(ch) || ch >= "0" && ch <= "9";
+}
+function nextSameLineToken(source, start) {
+  let index = start;
+  while (index < source.length) {
+    const ch = source[index];
+    if (ch === " " || ch === "	" || ch === "\f" || ch === "\v") {
+      index++;
+      continue;
+    }
+    if (ch === "/" && source[index + 1] === "*") {
+      const end = source.indexOf("*/", index + 2);
+      if (end < 0) return -1;
+      const nl = source.indexOf("\n", index + 2);
+      const cr = source.indexOf("\r", index + 2);
+      if (nl >= 0 && nl < end || cr >= 0 && cr < end) return -1;
+      index = end + 2;
+      continue;
+    }
+    if (ch === "\n" || ch === "\r") return -1;
+    return index;
+  }
+  return -1;
+}
+function findUnsupportedEs6(code) {
+  let line = 1;
+  let prevChar = "";
+  let prevWord = "";
+  let prevContinuesExpr = false;
+  let hadNewline = true;
+  const templateBraceDepths = [];
+  const scanTemplateText = (start) => {
+    let i = start;
+    while (i < code.length) {
+      const ch = code[i];
+      if (ch === "\\") {
+        if (code[i + 1] === "\n") line++;
+        i += 2;
+        continue;
+      }
+      if (ch === "\n") {
+        line++;
+        i++;
+        continue;
+      }
+      if (ch === "`") {
+        prevChar = "`";
+        prevWord = "";
+        prevContinuesExpr = false;
+        hadNewline = false;
+        return i + 1;
+      }
+      if (ch === "$" && code[i + 1] === "{") {
+        templateBraceDepths.push(0);
+        prevChar = "{";
+        prevWord = "";
+        prevContinuesExpr = false;
+        hadNewline = false;
+        return i + 2;
+      }
+      i++;
+    }
+    return i;
+  };
+  for (let i = 0; i < code.length; ) {
+    const ch = code[i];
+    if (ch === "\n") {
+      line++;
+      hadNewline = true;
+      i++;
+      continue;
+    }
+    if (ch === " " || ch === "	" || ch === "\r" || ch === "\f" || ch === "\v") {
+      i++;
+      continue;
+    }
+    if (ch === "/" && code[i + 1] === "/") {
+      i += 2;
+      while (i < code.length && code[i] !== "\n") i++;
+      continue;
+    }
+    if (ch === "/" && code[i + 1] === "*") {
+      i += 2;
+      while (i < code.length && !(code[i] === "*" && code[i + 1] === "/")) {
+        if (code[i] === "\n") {
+          line++;
+          hadNewline = true;
+        }
+        i++;
+      }
+      i = i < code.length ? i + 2 : i;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      const quote = ch;
+      i++;
+      while (i < code.length) {
+        const current = code[i];
+        if (current === "\\") {
+          if (code[i + 1] === "\n") line++;
+          i += 2;
+          continue;
+        }
+        if (current === "\n") line++;
+        i++;
+        if (current === quote) break;
+      }
+      prevChar = quote;
+      prevWord = "";
+      prevContinuesExpr = false;
+      hadNewline = false;
+      continue;
+    }
+    if (ch === "`") {
+      i = scanTemplateText(i + 1);
+      continue;
+    }
+    if (ch === "{" && templateBraceDepths.length > 0) {
+      templateBraceDepths[templateBraceDepths.length - 1]++;
+      prevChar = "{";
+      prevWord = "";
+      prevContinuesExpr = false;
+      hadNewline = false;
+      i++;
+      continue;
+    }
+    if (ch === "}" && templateBraceDepths.length > 0) {
+      const top = templateBraceDepths[templateBraceDepths.length - 1];
+      if (top === 0) {
+        templateBraceDepths.pop();
+        i = scanTemplateText(i + 1);
+        continue;
+      }
+      templateBraceDepths[templateBraceDepths.length - 1] = top - 1;
+      prevChar = "}";
+      prevWord = "";
+      prevContinuesExpr = false;
+      hadNewline = false;
+      i++;
+      continue;
+    }
+    if (ch === "=" && code[i + 1] === ">") {
+      return { token: "=>", line };
+    }
+    if ((ch === "+" || ch === "-") && code[i + 1] === ch) {
+      prevChar = ch;
+      prevWord = "";
+      prevContinuesExpr = false;
+      hadNewline = false;
+      i += 2;
+      continue;
+    }
+    if (isIdentStart(ch)) {
+      const start = i;
+      i++;
+      while (i < code.length && isIdentPart(code[i])) i++;
+      const word = code.slice(start, i);
+      if ((word === "let" || word === "const") && prevChar !== ".") {
+        const atBoundary = prevChar === "" || prevChar === ";" || prevChar === "{" || prevChar === "}" || prevChar === "(" || prevChar === ")" || prevChar === ":" || ES6_DECLARATION_BOUNDARY_WORDS.has(prevWord) || hadNewline && !prevContinuesExpr && !ES6_NON_DECLARATION_PREV_WORDS.has(prevWord);
+        const nextIndex = i < code.length ? nextSameLineToken(code, i) : -1;
+        const nextChar = nextIndex >= 0 ? code[nextIndex] : "";
+        if (atBoundary && nextIndex >= i) {
+          if (nextIndex > i && isIdentStart(nextChar)) {
+            let end = nextIndex + 1;
+            while (end < code.length && isIdentPart(code[end])) end++;
+            const nextWord = code.slice(nextIndex, end);
+            if (!ES6_KEYWORDS_NOT_BINDING.has(nextWord)) {
+              return { token: word, line };
+            }
+          } else if (nextChar === "{") {
+            return { token: word, line };
+          } else if (nextIndex > i && nextChar === "[") {
+            const inside = nextSameLineToken(code, nextIndex + 1);
+            const insideChar = inside >= 0 ? code[inside] : "";
+            if (isIdentStart(insideChar) || insideChar === "{" || insideChar === "[" || insideChar === "," || insideChar === ".") {
+              return { token: word, line };
+            }
+          }
+        }
+      }
+      prevChar = word[word.length - 1];
+      prevWord = word;
+      prevContinuesExpr = false;
+      hadNewline = false;
+      continue;
+    }
+    prevChar = ch;
+    prevWord = "";
+    prevContinuesExpr = EXPR_CONTINUATION_CHARS.has(ch);
+    hadNewline = false;
+    i++;
+  }
+  return void 0;
+}
 function prepareScript(value, params) {
-  const code = (params === void 0 ? "" : `var PARAMS = ParseJson(DecodeCharset(Base64Decode("${Buffer.from(paramsJson(params)).toString("base64")}"), "utf-8")); `) + requiredString(value, "code");
+  const source = requiredString(value, "code");
+  const es6 = findUnsupportedEs6(source);
+  if (es6) {
+    const what = es6.token === "=>" ? "стрелочная функция (=>)" : `объявление ${es6.token}`;
+    throw new HcmError(
+      "SCRIPT_FAILED",
+      `В коде SP-XML Script на строке ${es6.line} использована неподдерживаемая конструкция ES6: ${what}.`,
+      "Код не отправлялся на сервер: данные не менялись. В SP-XML Script для переменных используется var, вместо стрелочных функций — именованные функции function name(…) { … } или циклы for.",
+      { line: es6.line, token: es6.token },
+      "not_sent"
+    );
+  }
+  const code = (params === void 0 ? "" : `var PARAMS = ParseJson(DecodeCharset(Base64Decode("${Buffer.from(paramsJson(params)).toString("base64")}"), "utf-8")); `) + source;
   const marker = `hcm_inline_${randomUUID2().replaceAll("-", "")}`;
   const xml = `<remote_collection SPXML-FORM="${FORM}" SPXML-FORM-ELEM="remote_collection"><code>${marker}</code><name>${marker}</name><use_cache>0</use_cache><script>${escapeXml(code)}</script></remote_collection>`;
   return { request: { target: TARGET, args: [{ lexicalValue: { xml } }] }, executionId: marker };
@@ -3616,17 +3931,18 @@ function mapAgentListStatus(raw) {
   if (raw === 3 || raw === "3") return "cancelled";
   return void 0;
 }
+function quoteAgentListIntegerIds(json) {
+  return json.replace(
+    /("(?:\\.|[^"\\])*")(\s*:\s*)(-?(?:0|[1-9]\d*))(?=\s*[,}\]])|("(?:\\.|[^"\\])*")/g,
+    (match, key, colon, digits) => key === '"UniqueId"' || key === '"id"' ? `${key}${colon}"${digits}"` : match
+  );
+}
 function parseAgentListJson(raw) {
   const trimmed = raw.trim();
   if (!trimmed) return [];
   let parsed;
   try {
-    parsed = JSON.parse(trimmed, ((key, value, context) => {
-      if ((key === "UniqueId" || key === "id") && typeof value === "number" && typeof context?.source === "string") {
-        return context.source;
-      }
-      return value;
-    }));
+    parsed = JSON.parse(quoteAgentListIntegerIds(trimmed));
   } catch {
     throw new HcmError(
       "AGENT_STATUS_RESPONSE",
@@ -3874,6 +4190,24 @@ function agentRunHint(kind, threadId) {
       return "Сервер агента не запустил; причину он пишет в лог agent.";
   }
 }
+function scriptFailureAdvice(reason) {
+  if (/^Unknown object property:\s*length\b/im.test(reason)) {
+    return 'У результата XQuery нет свойства length (использовать ArrayCount). Имена полей и методов формы показывает schema.get (include:["methods"]), функции библиотек — rpc.list и rpc.describe; не подбирать их повторными запусками.';
+  }
+  if (/^(?:Unknown object property|Unknown method|Unknown member)\b/im.test(reason)) {
+    return 'Имена полей и методов формы показывает schema.get (include:["methods"]), функции библиотек и их код — rpc.list и rpc.describe; не подбирать их повторными запусками.';
+  }
+  if (/^(?:let|const)\s+not defined\b/im.test(reason) || /^JavaScript syntax error\./im.test(reason)) {
+    return "В SP-XML Script используется var; let, const и стрелочные функции (=>) не поддерживаются.";
+  }
+  if (/^[A-Za-z_$][\w$]*\(\)\s+not defined\b/im.test(reason)) {
+    return "Проверить имя и код функции библиотеки через rpc.list и rpc.describe; не подбирать имена повторными запусками.";
+  }
+  if (/^Result is not an array\b/im.test(reason)) {
+    return "Нужно присвоить RESULT массив (например, RESULT = []), даже когда возвращать нечего.";
+  }
+  return "";
+}
 function scriptResult(response, executionId) {
   const decoded = decodeRpcValue(findXmlNode(response, "Result"));
   if (decoded === null || typeof decoded !== "object" || Array.isArray(decoded))
@@ -3892,11 +4226,13 @@ function scriptResult(response, executionId) {
       (line) => line !== "" && !line.startsWith("Error evaluating collection") && !line.includes("wtv_remote_collection.xmd")
     ).join("\n");
     const unread = /^JavaScript syntax error\.\nUnknown source,\s+line \d+$/.test(reason);
-    const where = reason === "" ? "" : "Сообщение сервера — в details.scriptError. ";
+    const where = reason === "" ? "" : "Сообщение сервера — в details.scriptError.";
+    const advice = scriptFailureAdvice(reason);
+    const outcome = unread ? "Код не разобран и не выполнялся: данные не менялись." : "Код выполнялся до ошибки. Если он только читал, его можно повторить после исправления; если менял данные — сначала проверить их.";
     throw new HcmError(
       "SCRIPT_FAILED",
       "Сервер сообщил об ошибке в коде SP-XML Script.",
-      unread ? where + "Код не разобран и не выполнялся: данные не менялись." : where + "Код выполнялся до ошибки. Если он только читал, его можно повторить; если менял данные — сначала проверить их.",
+      [where, advice, outcome].filter(Boolean).join(" "),
       reason === "" ? void 0 : { scriptError: reason },
       unread ? "not_sent" : "indeterminate"
     );
@@ -4704,7 +5040,7 @@ var queryOperations = [
       limit: { type: "integer", minimum: 1, maximum: 1e3 },
       startPosition: { type: "integer", minimum: 0, maximum: 1e6 }
     }),
-    usualCause: "нет такого каталога или поля, ошибка в запросе XQuery",
+    usualCause: "нет такого каталога или поля либо ошибка в запросе XQuery; точные имена показывает schema.types, поля каталога (query:true) — schema.get",
     run: async (context, args, call) => {
       if (args.query !== void 0 && args.catalog !== void 0)
         throw new HcmError("QUERY_ARGUMENT", "Нужно указать query или catalog, но не оба.");
@@ -4957,7 +5293,7 @@ var schemaOperations = [
       include: { type: "array", items: { type: "string", enum: ["methods"] } },
       language: string
     }),
-    usualCause: "формы по этому адресу нет",
+    usualCause: "формы по этому адресу нет или имя типа указано неверно; точные имена типов и каталогов показывает schema.types",
     run: (context, args) => context.schema.get(args, context.pageBytes)
   }),
   operation({

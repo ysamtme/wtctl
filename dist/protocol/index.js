@@ -13,7 +13,7 @@ import {
   rawXml,
   resolvePhysicalDocumentLocation,
   rpc
-} from "../chunks/chunk-JZ7VTFSJ.js";
+} from "../chunks/chunk-LX7NOYWD.js";
 import "../chunks/chunk-LV7Y4FOL.js";
 export {
   NativePhysicalDocumentsApi,

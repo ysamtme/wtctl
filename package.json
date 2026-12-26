@@ -1,6 +1,6 @@
 {
   "name": "wtctl",
-  "version": "0.8.1",
+  "version": "0.8.2",
   "description": "Неофициальный клиент WebSoft HCM (WebTutor): администрирование через штатные API сервера, MCP-сервер, CLI и SDK",
   "license": "MIT",
   "author": "ysamtme",
@@ -22,7 +22,7 @@
   ],
   "type": "module",
   "engines": {
-    "node": ">=22.16.0"
+    "node": ">=20.11.1"
   },
   "files": [
     "dist",
@@ -72,11 +72,11 @@
     "mcp": "node dist/cli/bin.js mcp"
   },
   "devDependencies": {
-    "@modelcontextprotocol/sdk": "1.31.0",
+    "@modelcontextprotocol/sdk": "1.32.2",
     "@types/node": "24.10.1",
     "@types/ws": "8.18.2",
     "esbuild": "0.25.12",
-    "fast-xml-parser": "5.11.2",
+    "fast-xml-parser": "5.12.1",
     "prettier": "3.9.9",
     "tsx": "4.19.4",
     "typescript": "5.9.3",

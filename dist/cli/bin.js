@@ -9,7 +9,7 @@ import {
   maxLogTailBytes,
   parseLogEvents,
   sliceEventsAfterCursorToken
-} from "../chunks/chunk-UQHEU7II.js";
+} from "../chunks/chunk-QB6MZVEV.js";
 import {
   VERSION,
   discoverOperations,
@@ -17,7 +17,7 @@ import {
   guide,
   guideTopics,
   operationHelp
-} from "../chunks/chunk-4XO2XZDA.js";
+} from "../chunks/chunk-M63XXHDB.js";
 import {
   HcmError,
   MAX_CONFIG_BYTES,
@@ -42,8 +42,8 @@ import {
   updateConnection,
   withConnection,
   withoutFalseOffset
-} from "../chunks/chunk-T672SCY6.js";
-import "../chunks/chunk-VCNJKZJ7.js";
+} from "../chunks/chunk-ECNLDFM4.js";
+import "../chunks/chunk-O4SU4I6F.js";
 import {
   ArgumentError,
   buildXml,
@@ -52,7 +52,7 @@ import {
   rawXmlElement,
   resolvePhysicalDocumentLocation,
   unwrapLoadDocSoapXml
-} from "../chunks/chunk-JZ7VTFSJ.js";
+} from "../chunks/chunk-LX7NOYWD.js";
 import "../chunks/chunk-LV7Y4FOL.js";
 
 // src/cli/bin.ts
@@ -12429,7 +12429,7 @@ process6.exitCode = await runCli(process6.argv.slice(2), nodeIo(), {
   ),
   createRuntime: (config) => new HcmRuntime(config),
   runMcp: async (runtime, connectionName, streams, local) => {
-    const { runMcpStdio } = await import("../chunks/stdio-ZPFAA25Q.js");
+    const { runMcpStdio } = await import("../chunks/stdio-P3VNLJSL.js");
     await runMcpStdio(runtime, connectionName, (text) => streams.writeError(text), local);
   },
   local: localInstall()

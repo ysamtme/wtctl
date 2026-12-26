@@ -38,13 +38,13 @@ import {
   withRepeated,
   withRequestSignal,
   withoutFalseOffset
-} from "./chunk-T672SCY6.js";
+} from "./chunk-ECNLDFM4.js";
 import {
   NativeGateway,
   freezeRegistry,
   trustedGatewayPort,
   validate
-} from "./chunk-VCNJKZJ7.js";
+} from "./chunk-O4SU4I6F.js";
 import {
   ArgumentError,
   WsHcmApiError,
@@ -53,11 +53,12 @@ import {
   findXmlNode,
   isTransportFailure,
   parsePhysicalDocumentId,
+  parseUrl,
   parseXml,
   redactCredentials,
   resolvePhysicalDocumentLocation,
   validateDbName
-} from "./chunk-JZ7VTFSJ.js";
+} from "./chunk-LX7NOYWD.js";
 
 // src/results.ts
 import { createHash, randomUUID } from "node:crypto";
@@ -2085,7 +2086,7 @@ var ServerObjects = class {
   async resolveCatalog(type, documentUrl) {
     const info = await this.server.applicationInfo();
     let dbName = typeof info.default_db_name === "string" ? info.default_db_name : void 0;
-    const url = documentUrl ? URL.parse(documentUrl) : null;
+    const url = documentUrl ? parseUrl(documentUrl) : null;
     if (url?.protocol === "x-local:") dbName = url.hostname;
     const catalogs = serverDatabases(info).find((db) => db.id === dbName)?.catalogs ?? [];
     const named = (value, objectType, id) => value.object_type === objectType && typeof value.id === "string" && (id === void 0 || value.id === id);
@@ -2715,7 +2716,8 @@ var ReplyPacker = class {
         this.config.baseUrl,
         operationSpec(id)?.usualCause,
         // Своё сообщение после отправки операция даёт сама (afterSend).
-        mutationOutcome === "indeterminate" && !afterSend
+        mutationOutcome === "indeterminate" && !afterSend,
+        id === "runtime.status"
       ),
       retryable: false,
       ...error.status === void 0 ? {} : { details: { status: error.status } }
@@ -2994,15 +2996,10 @@ var HcmRuntime = class {
     }
   }
   failure(id, start, error, state = { outcome: new WriteOutcome(), effect: "read" }) {
-    if (error instanceof WsHcmApiError && error.status === 500 || error instanceof HcmError && (error.code === "SCRIPT_FAILED" || error.code === "UPLOAD_REFUSED"))
+    const verdict = state.outcome.verdict(state.effect, error);
+    if (error instanceof WsHcmApiError && error.status === 500 || error instanceof HcmError && (error.code === "SCRIPT_FAILED" && verdict.ids.executionId !== void 0 || error.code === "UPLOAD_REFUSED"))
       this.logs.serverWroteLog();
-    return this.replies.failure(
-      id,
-      start,
-      error,
-      state.outcome.verdict(state.effect, error),
-      state
-    );
+    return this.replies.failure(id, start, error, verdict, state);
   }
   close() {
     if (this.closePromise) return this.closePromise;
