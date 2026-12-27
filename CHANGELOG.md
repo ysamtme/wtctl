@@ -2,6 +2,38 @@
 
 Пока версия ниже 1.0, имена инструментов, команд и аргументов могут меняться. Такие изменения идут в описании версии первыми, в разделе «Несовместимые изменения».
 
+## 0.9.0 — 2026-12-27
+
+Расширены операции с объектами и возможности SDK и CLI: добавлены пакетное удаление `objects.delete({ ids })` с частичным отчётом, предпросмотр создания `objects.create({ preview: true })` без права `write`, подстановка локальных текстовых файлов в `objects.patch` (`patchFiles` / `--set-file`), а в SDK и CLI появились типизированный возврат JSON из кода на сервере (`client.executeJson`, `wtctl exec --json-result`), дочитывание больших ответов `readAllResult`, итератор `searchLogEvents`, проброс `AbortSignal`, `wtctl sdk path` и глобальные `--output-limit-bytes` и `--timeout-ms`. Кроме того, уточнены отказы транспорта до отправки (`not_sent`), диагностика кода SP-XML Script и SQL-запросов, разбор форм XMD и библиотек, снят принудительный сброс коротких ответов `logs.read` на диск, потолок `outputLimitBytes` поднят до 32 МиБ, исправлен счётчик потерь связи в MCP-сервере и устойчивость пакетного `objects.get({ ids })` к HTTP 500 по отдельному объекту. Скрипты, которые безусловно читали `meta.resultId` из короткого `logs.read`, перечисляли `HcmOperationError.operationError` или искали серверные функции с `ALLOW-CALL-FROM-CLIENT="0"` в `rpc.list`, нужно сверить с разделом «Несовместимые изменения».
+
+Несовместимые изменения:
+
+- `logs.read` больше не сохраняет короткие ответы на диск автоматически: поле `meta.resultId` возвращается только при превышении `outputLimitBytes`, как у остальных операций.
+- Свойство `HcmOperationError.operationError` стало неперечислимым (`enumerable: false`): прямое обращение `error.operationError` работает как прежде, но поле не дублируется при `Object.keys()`, `JSON.stringify()` и выводе ошибки в консоль.
+- `rpc.list` больше не включает функции библиотек с атрибутом `ALLOW-CALL-FROM-CLIENT="0"` (их нельзя вызвать с клиента); `rpc.describe` помечает такие функции полем `serverOnly: true`.
+
+Добавлено:
+
+- Пакетное удаление `objects.delete({ ids, permanent: true })` (до 100 объектов за вызов) в MCP-сервере (`hcm_object_delete`), SDK (`client.delete`) и CLI (`wtctl object delete --ids`, с подтверждением `[y/N]` в интерактивном терминале): ошибки по отдельным объектам попадают в `items[].error`, а при сбое после начала удаления возвращается `DELETE_PARTIAL_FAILED` (`mutationOutcome: "indeterminate"`) со списком уже удалённых ID в `details.deletedIds` и проблемным ID в `details.failedId`.
+- Предпросмотр создания `objects.create({ preview: true })` (`hcm_object_create`, `client.create`, `wtctl object create --preview`) с эффектом `read`: проверяет тип, поля, форму и базу без выделения ID и записи, возвращая `formUrl`, `dbName` и при наличии `serverFilled`.
+- Подстановка локальных файлов UTF-8 в строковые поля `objects.patch({ patchFiles })` (`hcm_object_patch`, `client.patch`, `wtctl object patch --set-file путь=файл`): работает с `preview: true`, снимает UTF-8 BOM, проверяет пересечение путей с `patch` и `remove`; в MCP-сервере (включая `runtime.batch`) требует полный путь и ограничивает размер файла 16 МиБ.
+- В SDK добавлены `client.executeJson<T>()` (обёртка `EncodeJson` сохраняет типы JSON и при ошибках разбора или дочитывания после выполнения кода сохраняет `mutationOutcome: "confirmed"` и `resultId`), `client.readAllResult<T>()`, постраничный итератор `client.searchLogEvents()` с повторами при `LOG_READ_UNAVAILABLE`, проброс `{ signal?: AbortSignal }` во все методы `HcmClient` включая `heartbeat`, перегрузки `client.patch()`, `client.delete({ ignoreMissing: true })`, обработчик `onCleanupError` в `withHcmClient` и `client.use()`, а также экспорт `toDecimalId` и `toHexId`.
+- В CLI добавлены команда без подключения `wtctl sdk path` (и поле `data.sdk` в `wtctl version --json`), флаг `wtctl exec --json-result`, глобальные `--output-limit-bytes` и `--timeout-ms` и повторяемый `--ids` в `wtctl object get` и `wtctl object delete`.
+
+Изменения:
+
+- В `execute.script` разделены клиентская проверка синтаксиса ES6 и серверная ошибка `JavaScript syntax error.`, переменная `PARAMS` объявляется по умолчанию при отсутствии `params`, добавлены адресные подсказки для `Property is read-only`, `Variable … already declared`, `XQuery()` и управляющих символов (`< 0x20` / `Base64Encode`), а также предупреждение в `notes`, когда код на сервере вернул массив одних пустых объектов `{}`.
+- Все операции логов принимают короткие имена типов без `.log` (в том числе с пробелами и кириллицей), пауза после `LOG_READ_UNAVAILABLE` ведётся по каждому типу лога отдельно, а верхний предел `outputLimitBytes` поднят до 32 МиБ (размер хвоста по умолчанию в `logs.read` ограничивается пределом `maxResponseBytes`).
+- В `runtime.query` добавлены подсказки при HTTP 500 от `sql:`-запроса и при голом `SELECT` без префикса `sql:`, а сравнение `equals(null)` / `equals("")` для нестроковых полей переводится в `IsEmpty`; `schema.get` распознаёт двоичный тип `binary` и локализованные заголовки из `ms_tools.get_const` / `i18n.t`; `api.describe` раскрывает варианты аргументов `anyOf` для `web.rpc.call`, `native.rpc.call` и `web.spxml.callMethodAsync`.
+- Добавлен перевод имён операций для SDK и формат `hcm_api_* (opId)` для MCP-сервера; в `objects.patch` расширены примеры `INVALID_PATCH_PATH` и добавлена парная сводка изменений для вложенных структур; в `wtctl agent status` настроен табличный и CSV-вывод списка `runs`; обновлены справка CLI, встроенный гайд, навык и документация (`README.md`, `docs/compatibility.md`, `docs/cli.md`, `docs/sdk.md`, `docs/sdk-reference.md`).
+
+Исправления:
+
+- Сетевые отказы до подключения (`refused`, `unknown_host`, `unreachable`, `certificate`) и заранее отменённый `AbortSignal` возвращают `requestSent: false` и исход записи `not_sent` вместо `indeterminate` (ошибки TLS и отмена после отправки по-прежнему дают `indeterminate`).
+- Проверка аргументов пропускает необязательные поля со значением `undefined`; сверка `bool: false` после записи объекта допускает опущенный XML-тег, если в форме XMD конкретного типа для поля не задан `DEFAULT="true"` или `"1"`.
+- Пакетный `objects.get({ ids })` переносит HTTP 500 по отдельному отсутствующему объекту в его элемент ответа `items[].error`, не прерывая чтение остальных ID (сбой входа `OpenSession` по-прежнему прерывает вызов).
+- В MCP-сервере исправлены три ложных срабатывания счётчика потерь связи (локальные ошибки включая шаги `runtime.batch`, `CHECK_FAILED`, `AGENT_STATUS_FAILED` в `agents.run`), улучшены сообщения `mcp.file_unreadable` (`ENOENT`/`EISDIR`/`EACCES`), добавлена подсказка при лишнем аргументе `connection` и поддержан `search: ""` в `hcm_schema`.
+
 ## 0.8.2 — 2026-12-26
 
 Уточнена диагностика отказов при выполнении кода на сервере и при потере связи: клиент проверяет код SP-XML Script на неподдерживаемые конструкции ES6 (`let`, `const`, `=>`) до отправки с исходом `not_sent`, подсказывает проверять поля и функции через `schema.get`, `rpc.list` и `rpc.describe` при `SCRIPT_FAILED`, объясняет требования к `RESULT` во всех ветках `SCRIPT_RESPONSE` и предупреждает не повторять серию вызовов вслепую при сетевых сбоях `PLATFORM_HTTP`. Кроме того, клиент теперь работает на Node.js 20.11.1 и новее, исправлена подмена сетевых ошибок на `UNKNOWN_TYPE` в `schema.get`, а встроенные зависимости обновлены для закрытия известных уязвимостей.
