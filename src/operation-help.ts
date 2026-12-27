@@ -62,26 +62,48 @@ export interface OperationHelp extends OperationCard {
 const PAYLOAD_FORMS: Readonly<Record<string, Record<string, unknown>>> = {
   binary: { description: 'Текст строкой или {base64:"…"} для двоичных данных.' },
   xml: { type: "string", description: "Текст XML." },
+  "xml-box": { description: 'Значение строкой или {xml:"…"} для XML.' },
   "xml-element": { type: "string", description: "Текст XML одного элемента." },
 };
-function payloadKinds(schema: unknown, found = new Set<string>()): Set<string> {
-  if (Array.isArray(schema)) for (const item of schema) payloadKinds(item, found);
-  else if (schema && typeof schema === "object") {
-    const kind = (schema as Record<string, unknown>)["x-normalization"];
-    if (typeof kind === "string") found.add(kind.replace(/-box$/, ""));
-    for (const child of Object.values(schema)) payloadKinds(child, found);
+/** Вид ветви в anyOf передачи одного payload: строка или обёртка с x-normalization; иначе undefined. */
+function payloadBranchKind(branch: unknown): string | undefined {
+  if (!branch || typeof branch !== "object" || Array.isArray(branch)) return undefined;
+  const node = branch as Record<string, unknown>;
+  if (typeof node["x-normalization"] === "string") return node["x-normalization"];
+  if (
+    node.type === "string" &&
+    Object.keys(node).every((key) => key === "type" || key === "description")
+  )
+    return "string";
+  return undefined;
+}
+function payloadForm(branches: readonly unknown[]): Record<string, unknown> | undefined {
+  if (branches.length === 0) return undefined;
+  const kinds = new Set<string>();
+  for (const branch of branches) {
+    const kind = payloadBranchKind(branch);
+    if (kind === undefined) return undefined;
+    kinds.add(kind);
   }
-  return found;
+  if (kinds.has("binary")) return PAYLOAD_FORMS.binary;
+  if (kinds.has("xml")) return PAYLOAD_FORMS.xml;
+  if (kinds.has("xml-element") || kinds.has("xml-element-box")) return PAYLOAD_FORMS["xml-element"];
+  if (kinds.has("xml-box"))
+    return kinds.has("string") ? PAYLOAD_FORMS["xml-box"] : PAYLOAD_FORMS.xml;
+  return undefined;
 }
 /** Варианты, различающиеся только способом передачи payload, сводятся в одну строку для вызова. */
 function plainSchema(schema: unknown): unknown {
   if (Array.isArray(schema)) return schema.map(plainSchema);
   if (!schema || typeof schema !== "object") return schema;
   const node = schema as Record<string, unknown>;
-  if (Array.isArray(node.anyOf) || node["x-normalization"] !== undefined) {
-    const kinds = payloadKinds(node);
-    const form = ["binary", "xml", "xml-element"].find((kind) => kinds.has(kind));
-    if (form) return PAYLOAD_FORMS[form];
+  if (typeof node["x-normalization"] === "string") {
+    const form = PAYLOAD_FORMS[node["x-normalization"].replace(/-box$/, "")];
+    if (form) return form;
+  }
+  if (Array.isArray(node.anyOf)) {
+    const form = payloadForm(node.anyOf);
+    if (form) return form;
   }
   return Object.fromEntries(Object.entries(node).map(([key, child]) => [key, plainSchema(child)]));
 }

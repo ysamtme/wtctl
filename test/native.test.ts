@@ -7,7 +7,7 @@ import {
 } from "../src/native/index.js";
 import { WsHcmClient } from "../src/protocol/client.js";
 import { HttpTransport } from "../src/protocol/transport.js";
-import { validate } from "../src/native/validation.js";
+import { prepare, validate } from "../src/native/validation.js";
 import { HcmRuntime } from "../src/runtime.js";
 import { rawXml, parseXml, escapeXml, buildXml } from "../src/protocol/xml.js";
 import { parseSoapBody } from "../src/protocol/protocol.js";
@@ -582,6 +582,31 @@ test("границы схемы и значения enum проверяются,
       () => validate(JSON.parse(`{"url":"fixture","${key}":"unexpected"}`), objectSchema),
       /такого аргумента у операции нет/,
     );
+});
+
+test("validate и prepare пропускают известные необязательные поля с undefined и отклоняют обязательные и неизвестные", () => {
+  const schema = {
+    type: "object",
+    properties: {
+      url: { type: "string" },
+      tryLock: { type: "boolean" },
+      items: { type: "array", items: { type: "string" } },
+    },
+    required: ["url"],
+    additionalProperties: false,
+  };
+  const prepared = prepare(
+    { url: "x-local://wtv/a.xml", tryLock: undefined, items: undefined },
+    schema,
+  );
+  assert.deepEqual(prepared, { url: "x-local://wtv/a.xml" });
+  assert.equal(Object.hasOwn(prepared, "tryLock"), false);
+  assert.equal(Object.hasOwn(prepared, "items"), false);
+  assert.throws(() => validate({ url: undefined }, schema), /обязательное значение не задано/);
+  assert.throws(
+    () => validate({ url: "x-local://wtv/a.xml", extra: undefined }, schema),
+    /такого аргумента у операции нет/,
+  );
 });
 
 test("составные целые и пределы пакета отказывают до открытия контекста native", async () => {

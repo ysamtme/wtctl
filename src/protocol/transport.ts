@@ -210,6 +210,12 @@ export class HttpTransport {
     const timeoutMs = options.timeoutMs ?? this.#timeoutMs;
     if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > MAX_TIMEOUT_MS)
       throw new ArgumentError("timeoutMs: нужно положительное целое число");
+    if (options.signal?.aborted) {
+      throw new WsHcmApiError("http", "HTTP-запрос прерван", {
+        requestSent: false,
+        details: { network: "aborted" },
+      });
+    }
     const streaming = maxResponseBytes === Infinity;
     const streamController = streaming ? new AbortController() : undefined;
     const timeoutSignal = streamController
@@ -230,6 +236,7 @@ export class HttpTransport {
     };
     let requestUrl = this.resolve(path);
     let response: Response;
+    let firstHop = true;
     // Для потокового чтения ограничивается ожидание заголовков, затем — простой между чанками.
     let headerTimer: ReturnType<typeof setTimeout> | undefined;
     if (streamController) {
@@ -274,6 +281,7 @@ export class HttpTransport {
             // убирает, а Cookie опытного вызывающего, который клиент не ставил, сохраняет.
             headers.delete("Cookie");
           }
+          firstHop = false;
           response = await this.#fetch(requestUrl, { ...requestInit, redirect: "manual" });
           this.cookie.capture(response.headers);
         }
@@ -296,7 +304,10 @@ export class HttpTransport {
           : aborted
             ? "HTTP-запрос прерван"
             : "HTTP-запрос не выполнен",
-        { details: { network } },
+        {
+          details: { network },
+          ...(firstHop && PRE_CONNECT_FAILURES.has(network) ? { requestSent: false } : {}),
+        },
       );
     } finally {
       clearTimeout(headerTimer);
@@ -347,6 +358,14 @@ export type NetworkFailure =
   | "reset"
   | "aborted"
   | "failed";
+/** Отказы до установки соединения TCP и проверки сертификата: HTTP-запрос на сервер не ушёл. */
+const PRE_CONNECT_FAILURES: ReadonlySet<NetworkFailure> = new Set([
+  "refused",
+  "unknown_host",
+  "unreachable",
+  "certificate",
+]);
+
 function networkFailure(error: unknown): NetworkFailure {
   let current = error;
   for (let depth = 0; depth < 5 && current instanceof Error; depth++) {

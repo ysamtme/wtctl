@@ -2,7 +2,7 @@ import { HcmError } from "./errors.js";
 import { normalizeXmlLineEndings, patchSegments } from "./documents.js";
 import { parseXml } from "./protocol/xml.js";
 
-type Field = { path: string; type?: unknown; multiple?: unknown };
+type Field = { path: string; type?: unknown; multiple?: unknown; default?: unknown };
 /** Первое место, где записанная ветка и сохранённая расходятся, в коротких значениях. */
 type Difference = { path: string; requested: unknown; actual: unknown };
 const shown = (value: unknown): unknown =>
@@ -98,8 +98,21 @@ function equivalent(
   if (expected === undefined || expected === "" || expected === null)
     return actual === undefined || actual === "" || actual === null || differ();
   if (actual !== null && typeof actual === "object") return differ();
-  if (field?.type === "bool")
-    return (bool(expected) !== undefined && bool(expected) === bool(actual)) || differ();
+  if (field?.type === "bool") {
+    const expectedBool = bool(expected);
+    if (expectedBool === undefined) return differ();
+    const actualBool = bool(actual);
+    if (actualBool !== undefined) return expectedBool === actualBool || differ();
+    const defaultBool = bool(
+      typeof field.default === "string" ? field.default.trim().toLowerCase() : field.default,
+    );
+    return (
+      (expectedBool === false &&
+        (actual === undefined || actual === "" || actual === null) &&
+        defaultBool !== true) ||
+      differ()
+    );
+  }
   if (
     field?.type === "integer" &&
     /^(?:-?\d+|0x[0-9a-f]+)$/i.test(String(expected)) &&

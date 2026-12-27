@@ -61,6 +61,26 @@ function directDocumentId(value: unknown): string | undefined {
   }
 }
 
+const MAX_UINT64 = 0xffffffffffffffffn;
+
+/**
+ * Разбирает строковый ID объекта (0x… или десятичное число без знака) как 64-битное целое.
+ * @internal
+ */
+export function parsePhysicalObjectId(idLexeme: string): bigint {
+  if (typeof idLexeme !== "string" || !/^(?:\d+|0x[0-9a-f]+)$/i.test(idLexeme))
+    throw new ArgumentError(
+      "ID объекта записан неверно: нужна строка 0x… или десятичное число без знака.",
+    );
+  const isHex = idLexeme.startsWith("0x") || idLexeme.startsWith("0X");
+  const digits = (isHex ? idLexeme.slice(2) : idLexeme).replace(/^0+/, "");
+  if ((isHex && digits.length > 16) || (!isHex && digits.length > 20))
+    throw new ArgumentError("ID объекта не помещается в 64 бита.");
+  const id = BigInt(idLexeme);
+  if (id > MAX_UINT64) throw new ArgumentError("ID объекта не помещается в 64 бита.");
+  return id;
+}
+
 /**
  * Применяет штатную раскладку веб-версии `XmBuildMessObjectUrl`, не превращая ID в `number`.
  *
@@ -73,18 +93,13 @@ export function resolvePhysicalDocumentLocation(
   dbName = "wt_data",
 ): PhysicalDocumentLocation {
   validateDbName(dbName);
-  if (!/^(?:\d+|0x[0-9a-f]+)$/i.test(idLexeme))
-    throw new ArgumentError(
-      "ID объекта записан неверно: нужна строка 0x… или десятичное число без знака.",
-    );
-  const id = BigInt(idLexeme);
+  const id = parsePhysicalObjectId(idLexeme);
   if (id < 4_000_000_000n) {
     const base = (id / 100n).toString(10).padStart(4, "0");
     const index = (id % 100n).toString(10).padStart(2, "0");
     return { objectId: id.toString(10), url: `x-local://${dbName}/objects/${base}/${index}.xml` };
   }
   const hex = id.toString(16).toUpperCase().padStart(16, "0");
-  if (hex.length !== 16) throw new ArgumentError("ID объекта не помещается в 64 бита.");
   return {
     objectId: `0x${hex}`,
     url: `x-local://${dbName}/objects/${hex.slice(0, 14)}/${hex.slice(14)}.xml`,

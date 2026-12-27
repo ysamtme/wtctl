@@ -221,7 +221,7 @@ test("runtime читает отфильтрованные файлы библи�
       parameters: ["id"],
       allowed: false,
       serverOnly: true,
-      note: "С клиента функция не вызывается (нет ALLOW-CALL-FROM-CLIENT). Вызывать её нужно из кода на сервере: tools.server_side(…).",
+      note: 'С клиента функция не вызывается (нет ALLOW-CALL-FROM-CLIENT="1"). Вызывать её нужно из кода на сервере: tools.server_side(…).',
       source: "server",
       code: "return id;",
     });
@@ -494,4 +494,45 @@ test("rpc.list в runtime соблюдает outputLimitBytes без сохра�
   } finally {
     await Promise.all([small.close(), large.close()]);
   }
+});
+
+test('функции с PROPERTY="1" и ALLOW-CALL-FROM-CLIENT="0" скрываются без all:true и помечаются serverOnly в rpc.describe', async () => {
+  const catalog = new RpcCatalog(
+    async () => ({ shared_docs: [{ id: "tools_report", url: "x-local://libs/report.xml" }] }),
+    async () =>
+      response(
+        `<SPXML-INLINE-FORM><tools_report>
+          <public_fn PROPERTY="1" ALLOW-CALL-FROM-CLIENT="1" PARAM="x" EXPR="return x;"/>
+          <fnSaveFile PROPERTY="1" ALLOW-CALL-FROM-CLIENT="0" PARAM="oParam" EXPR="return false;"/>
+          <no_attr PROPERTY="1" PARAM="y" EXPR="return y;"/>
+        </tools_report></SPXML-INLINE-FORM>`,
+      ),
+  );
+  const visible = await catalog.list({ library: "tools_report" });
+  assert.deepEqual(
+    visible.targets.map((item) => item.id),
+    ["tools_report.public_fn"],
+  );
+  assert.equal(visible.serverOnlyHidden, 2);
+
+  const all = await catalog.list({ library: "tools_report", all: true });
+  assert.deepEqual(
+    all.targets.find((item) => item.id === "tools_report.fnSaveFile"),
+    {
+      id: "tools_report.fnSaveFile",
+      parameters: ["oParam"],
+      allowed: false,
+      serverOnly: true,
+    },
+  );
+
+  const described = await catalog.describe("tools_report.fnSaveFile");
+  assert.deepEqual(described, {
+    id: "tools_report.fnSaveFile",
+    parameters: ["oParam"],
+    allowed: false,
+    serverOnly: true,
+    note: 'С клиента функция не вызывается (нет ALLOW-CALL-FROM-CLIENT="1"). Вызывать её нужно из кода на сервере: tools_report.fnSaveFile(…).',
+    source: "server",
+  });
 });

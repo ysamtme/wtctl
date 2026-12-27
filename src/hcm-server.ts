@@ -8,12 +8,37 @@ import { refusedAtDoor, type WriteOutcome } from "./write-outcome.js";
 
 const activeSignal = new AsyncLocalStorage<AbortSignal | undefined>();
 
+/** Текущий активный AbortSignal вызова, если задан через withRequestSignal. @internal */
+export function currentRequestSignal(): AbortSignal | undefined {
+  return activeSignal.getStore();
+}
+
+/** Пауза в миллисекундах, прерываемая сразу при срабатывании signal. @internal */
+export function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
+  if (ms <= 0 || signal?.aborted) return Promise.resolve();
+  return new Promise((resolve) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
 /** Выполнить асинхронный блок с общим AbortSignal для всех запросов к порту внутри него. */
 export function withRequestSignal<T>(
   signal: AbortSignal | undefined,
   fn: () => Promise<T>,
 ): Promise<T> {
-  return signal === undefined ? fn() : activeSignal.run(signal, fn);
+  if (signal === undefined) return fn();
+  const parent = activeSignal.getStore();
+  const effective =
+    parent === undefined || parent === signal ? signal : AbortSignal.any([parent, signal]);
+  return activeSignal.run(effective, fn);
 }
 
 /** Шов к серверу HCM: низкоуровневая операция явного реестра. Рабочий адаптер — NativeGateway. */

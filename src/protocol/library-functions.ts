@@ -4,7 +4,7 @@ export interface LibraryFunction {
   readonly id: string;
   readonly parameters: readonly string[];
   readonly allowed: boolean;
-  /** Объявлена без клиентского ограничения: код на сервере её вызовет, клиент — нет. */
+  /** Объявлена без ALLOW-CALL-FROM-CLIENT="1": код на сервере её вызовет, клиент — нет. */
   readonly serverOnly?: true;
   readonly code: string;
 }
@@ -94,7 +94,7 @@ export class LibraryReader {
             const gate = attributes?.["@_ALLOW-CALL-FROM-CLIENT"];
             // Свойство с телом — функция; кто может её вызвать, решает клиентское ограничение.
             const serverOnly =
-              gate === undefined &&
+              gate !== "1" &&
               attributes?.["@_PROPERTY"] === "1" &&
               attributes["@_EXPR"] !== undefined;
             if (gate === undefined && !serverOnly) return [];

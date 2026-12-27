@@ -254,7 +254,7 @@ export class RpcCatalog {
       ...(serverOnly
         ? {
             serverOnly,
-            note: `С клиента функция не вызывается (нет ALLOW-CALL-FROM-CLIENT). Вызывать её нужно из кода на сервере: ${id}(…).`,
+            note: `С клиента функция не вызывается (нет ALLOW-CALL-FROM-CLIENT="1"). Вызывать её нужно из кода на сервере: ${id}(…).`,
           }
         : {}),
       ...metadata,

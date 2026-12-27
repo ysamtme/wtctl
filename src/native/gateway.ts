@@ -43,7 +43,7 @@ managed.push({
   },
   invoke: async (gateway, args, options) => {
     gateway.client.assertWebSocketAvailable();
-    return (await gateway.web(options)).heartbeat(args);
+    return (await gateway.web(options)).heartbeat(args, options);
   },
 });
 const sessionDescriptions = {

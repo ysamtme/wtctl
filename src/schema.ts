@@ -11,6 +11,7 @@ import {
   findFormRoot,
   formIncludeUrls,
   nodeAttr,
+  nodeChildren,
   nodeName,
   parseForm,
   registerFormSamples,
@@ -142,6 +143,32 @@ const data = (value: unknown): Data => list(value)[0] ?? {};
 export function serverDatabases(info: Data): { id: string; catalogs: Data[] }[] {
   return list(info.databases).flatMap((db) =>
     typeof db.id === "string" ? [{ id: db.id, catalogs: list(db.catalogs) }] : [],
+  );
+}
+const TITLE_CALL = /^(i18n\.t|ms_tools\.get_const)\s*\(\s*(['"])([^'"\\]*)\2\s*\)$/;
+function parseTitleCall(
+  value: string,
+): readonly ["i18n.t" | "ms_tools.get_const", string] | undefined {
+  const trimmed = value.trim();
+  const inner = /^##([\s\S]*)##$/.exec(trimmed)?.[1]?.trim() ?? trimmed;
+  const match = TITLE_CALL.exec(inner);
+  return match ? [match[1] as "i18n.t" | "ms_tools.get_const", match[3]!] : undefined;
+}
+function resolveTitleCall(
+  value: string,
+  dictionary: Map<string, string>,
+  translations?: Map<string, string>,
+): string | undefined {
+  const call = parseTitleCall(value);
+  return call
+    ? ((call[0] === "i18n.t" ? translations : dictionary)?.get(call[1]) ?? "")
+    : undefined;
+}
+function hasI18nNodeTitle(nodes: readonly FormNode[]): boolean {
+  return nodes.some(
+    (node) =>
+      parseTitleCall(nodeAttr(node, "TITLE"))?.[0] === "i18n.t" ||
+      hasI18nNodeTitle(nodeChildren(node)),
   );
 }
 const text = (value: unknown): string => (typeof value === "string" ? value : "");
@@ -446,12 +473,22 @@ export class SchemaReader {
       notes,
     };
   }
-  private title(value: string, dictionary: Map<string, string>): string {
+  private title(
+    value: string,
+    dictionary: Map<string, string>,
+    translations?: Map<string, string>,
+  ): string {
     if (value.startsWith("const=")) return dictionary.get(value.slice(6)) ?? "";
+    const resolved = resolveTitleCall(value, dictionary, translations);
+    if (resolved !== undefined) return resolved;
     return /^##(['"])([\s\S]*)\1##$/.exec(value)?.[2] ?? value;
   }
-  private typeTranslations(info: Data): Promise<Map<string, string>> {
-    const url = `x-local://i18n/common/${identifier(info.ui_lang_id ?? "ru", "ui_lang_id")}/const.json`;
+  private typeTranslations(info: Data, language?: string): Promise<Map<string, string>> {
+    const langCode =
+      language === undefined
+        ? (info.ui_lang_id ?? "ru")
+        : (Object.entries(languages).find(([, folder]) => folder === language)?.[0] ?? language);
+    const url = `x-local://i18n/common/${identifier(langCode, language === undefined ? "ui_lang_id" : "language")}/const.json`;
     return this.cached(this.dictionaries, url, async () => {
       const source = await this.fetchForm(url);
       return new Map(
@@ -465,8 +502,8 @@ export class SchemaReader {
     translations: Map<string, string>,
   ): string {
     const expression = text(definition.title).trim();
-    const call = /^(i18n\.t|ms_tools\.get_const)\s*\(\s*'([^'\\]*)'\s*\)$/.exec(expression);
-    if (call) return (call[1] === "i18n.t" ? translations : dictionary).get(call[2]!) ?? "";
+    const resolved = resolveTitleCall(expression, dictionary, translations);
+    if (resolved !== undefined) return resolved;
     const literal = /^'([^'\\]*)'$/.exec(expression);
     if (literal) return literal[1]!;
     const constant = text(definition.web_const);
@@ -663,11 +700,16 @@ export class SchemaReader {
           : `${requestedType} — имя каталога; поля его объектов показывает тип ${rows}, поля строки каталога — path:"${rows}".`,
       );
     const query = await this.catalogFields(catalog, type, samples);
+    let translations = hasI18nNodeTitle([
+      ...new Set([root, ...samples.values(), ...query.values()]),
+    ])
+      ? await this.typeTranslations(info, input.language)
+      : undefined;
     const { fields, methods } = extractFormFields(
       root,
       samples,
       query,
-      (raw) => this.title(raw, dictionary),
+      (raw) => this.title(raw, dictionary, translations),
       notes,
     );
     // Поля строки каталога, запрошенного по имени, — то, по чему идёт поиск.
@@ -680,7 +722,7 @@ export class SchemaReader {
     for (const [path, node] of query) {
       if (path.includes(".") || fields.has(path) || methods.has(path)) continue;
       const property = nodeAttr(node, "PROPERTY") === "1";
-      const title = this.title(nodeAttr(node, "TITLE"), dictionary);
+      const title = this.title(nodeAttr(node, "TITLE"), dictionary, translations);
       fields.set(path, {
         path,
         type: nodeAttr(node, "TYPE") || "string",
@@ -719,6 +761,15 @@ export class SchemaReader {
         else notes.push(`Вида ${input.kind} нет в списке ${templateField}.`);
       }
     }
+    if (
+      !translations &&
+      templates.some((item) =>
+        [...list(data(item.fields).field), ...list(data(item.sheets).sheet)].some(
+          (entry) => parseTitleCall(text(entry.title))?.[0] === "i18n.t",
+        ),
+      )
+    )
+      translations = await this.typeTranslations(info, input.language);
     for (const template of templates) {
       const sheets = new Map(
         list(data(template.sheets).sheet).map((sheet) => [text(sheet.id), text(sheet.title)]),
@@ -732,7 +783,7 @@ export class SchemaReader {
           type: text(item.type) || "string",
           origin: "custom",
         };
-        const title = this.title(text(item.title), dictionary);
+        const title = this.title(text(item.title), dictionary, translations);
         const values = list(data(item.entries).entry)
           .map((entry) => text(entry.value))
           .filter(Boolean);
@@ -742,15 +793,16 @@ export class SchemaReader {
           field.required = true;
         if (text(item.catalog)) field.references = text(item.catalog);
         if (values.length) field.values = values;
-        const sheetTitle = sheet && this.title(sheet, dictionary);
+        const sheetTitle = sheet && this.title(sheet, dictionary, translations);
         if (sheetTitle) field.sheet = sheetTitle;
         fields.set(field.path, field);
       }
     }
+    const search = input.search?.trim() ? input.search : undefined;
     // Форма такого каталога — один список строк: строка раскрывается сразу, иначе верхний
     // уровень был бы единственным свёрнутым полем.
     const path =
-      input.path ?? (rowsOnly && input.search === undefined && fields.has(rows) ? rows : undefined);
+      input.path ?? (rowsOnly && search === undefined && fields.has(rows) ? rows : undefined);
     const selected = [...fields.values()].filter(
       (field) =>
         (!input.origin ||
@@ -759,27 +811,25 @@ export class SchemaReader {
           )) &&
         (path !== undefined
           ? field.path.startsWith(`${path}.`) &&
-            (input.deep ||
-              input.search !== undefined ||
-              !field.path.slice(path.length + 1).includes("."))
+            (input.deep || search !== undefined || !field.path.slice(path.length + 1).includes("."))
           : input.deep ||
-            input.search !== undefined ||
+            search !== undefined ||
             field.origin === "custom" ||
             !field.path.includes(".")) &&
-        matches(input.search, [field.path, field.name, field.title, field.references]),
+        matches(search, [field.path, field.name, field.title, field.references]),
     );
     const element = path === undefined ? undefined : fields.get(path);
     if (path !== undefined && !element)
       notes.push(`Поля ${path} в типе ${type} нет: путь ищет search.`);
     const found = input.include?.includes("methods")
-      ? [...methods.values()].filter((method) => matches(input.search, [method.name]))
+      ? [...methods.values()].filter((method) => matches(search, [method.name]))
       : undefined;
-    if (input.search !== undefined && !selected.length && !found?.length)
+    if (search !== undefined && !selected.length && !found?.length)
       notes.push(
         nothingFound(
           "в пути, заголовке поля и имени каталога, на который оно ссылается",
           "hire, mail",
-          input.search,
+          search,
           "поле",
         ),
       );
@@ -864,9 +914,8 @@ export class SchemaReader {
         }),
       };
     });
-    const types = all.filter((item) =>
-      matches(input.search, [item.type, item.catalog, item.title]),
-    );
+    const search = input.search?.trim() ? input.search : undefined;
+    const types = all.filter((item) => matches(search, [item.type, item.catalog, item.title]));
     // Каталоги, строки которых не объекты, идут за типами. Заголовка у них сервер не даёт; найденный
     // по заголовку тип приводит и каталоги, названные по нему (group → group_collaborators).
     const listed = new Set(all.map((item) => item.catalog));
@@ -876,14 +925,14 @@ export class SchemaReader {
       .filter(
         (id) =>
           !listed.has(id) &&
-          (matches(input.search, [id]) ||
+          (matches(search, [id]) ||
             (types.length <= 20 && types.some((item) => id.startsWith(`${item.type}_`)))),
       );
     const rows = [...types, ...untyped.map((catalog) => ({ catalog }))];
     const page = rows.slice(cursor, cursor + limit);
     // Файл языка и настраиваемые поля касаются только строк с типом. Если поиск не нашёл ни одного
     // типа, тип мог не найтись по заголовку из непрочитанного файла языка.
-    const searchNote = input.search !== undefined && !types.length ? unreadLanguage : undefined;
+    const searchNote = search !== undefined && !types.length ? unreadLanguage : undefined;
     const notes = [
       ...(page.some((item) => "type" in item) ? unread : searchNote ? [searchNote] : []),
       ...(page.some((item) => !("type" in item))
@@ -891,12 +940,12 @@ export class SchemaReader {
             "Строка без type — каталог без своего типа объекта: документов у его строк нет, искать в нём можно, поля строки показывает схема по имени каталога.",
           ]
         : []),
-      ...(input.search !== undefined && !rows.length
+      ...(search !== undefined && !rows.length
         ? [
             nothingFound(
               "в имени типа, имени каталога и заголовке",
               "collab, group",
-              input.search,
+              search,
               "типе",
             ),
           ]

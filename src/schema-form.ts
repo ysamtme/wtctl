@@ -72,7 +72,7 @@ export interface FormMethod {
   parameters: string[];
 }
 
-const PRIMITIVE_FORM_TYPES = /^(string|integer|real|bool|date|variant|record|attr)$/;
+const PRIMITIVE_FORM_TYPES = /^(string|integer|real|bool|date|binary|variant|record|attr)$/;
 
 const parser = createPlatformXmlParser({
   preserveOrder: true,
@@ -280,10 +280,12 @@ export function extractDocumentForm(
       maxDepth: 32,
       skip: (_, key) => !key || key === "OnBeforeSave" || key === "OnCreate",
       visit: ({ node, path, base }) => {
+        const defaultValue = nodeAttr(node, "DEFAULT");
         fields.push({
           path,
           type: base || "element",
           multiple: nodeAttr(node, "MULTIPLE") === "1",
+          ...(defaultValue ? { default: defaultValue } : {}),
         });
       },
     });

@@ -4,6 +4,7 @@ import WebSocket from "ws";
 import { WsHcmApiError } from "./error.js";
 import { HttpTransport, SessionCookie } from "./transport.js";
 import type {
+  RequestOptions,
   WebSocketConnection,
   WebSocketFactory,
   WebSocketHeartbeatData,
@@ -134,6 +135,7 @@ export async function webSocketHeartbeat(
   http: HttpTransport,
   factory: WebSocketFactory | undefined,
   input: WebSocketHeartbeatInput = {},
+  options?: RequestOptions,
 ): Promise<WebSocketHeartbeatData> {
   assertWebSocketAvailable(factory);
   const timeoutMs = timeout(input);
@@ -149,6 +151,14 @@ export async function webSocketHeartbeat(
   )
     throw new WebSocketHeartbeatError("WS_UNAVAILABLE", { requestSent: false });
   http.assertOpen();
+  const signal = options?.signal;
+  if (signal?.aborted) {
+    throw new WsHcmApiError("http", "HTTP-запрос прерван", {
+      operation: "WebSocketHeartbeat",
+      requestSent: false,
+      details: { network: "aborted" },
+    });
+  }
   const url = new URL(ROUTE.replace(/^\/+/, ""), http.baseUrl);
   const origin = url.origin;
   url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
@@ -174,15 +184,33 @@ export async function webSocketHeartbeat(
     let events = 0;
     let finished = false;
     let terminating = false;
+    let aborted = false;
     let failure: WebSocketHeartbeatErrorCode | undefined;
+
+    function onAbort(): void {
+      if (finished) return;
+      aborted = true;
+      terminate();
+    }
+    signal?.addEventListener("abort", onAbort, { once: true });
 
     function settle(): void {
       if (finished) return;
       finished = true;
       clearTimeout(deadline);
       clearTimeout(disposal);
+      signal?.removeEventListener("abort", onAbort);
       responseSocket?.off("end", onEnd);
       responseSocket?.off("error", onSocketError);
+      if (aborted && !failure) {
+        reject(
+          new WsHcmApiError("http", "HTTP-запрос прерван", {
+            operation: "WebSocketHeartbeat",
+            details: { network: "aborted" },
+          }),
+        );
+        return;
+      }
       if (!disposed && !failure) failure = "WS_DISPOSAL_FAILED";
       if (failure) {
         reject(

@@ -1,12 +1,16 @@
 import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { test } from "node:test";
 import { HcmError } from "../src/errors.js";
-import { HcmServer } from "../src/hcm-server.js";
+import { HcmServer, withRequestSignal } from "../src/hcm-server.js";
 import { WsHcmApiError } from "../src/protocol/error.js";
+import { HttpTransport } from "../src/protocol/transport.js";
 import { parseXml } from "../src/protocol/xml.js";
+import { HcmRuntime } from "../src/runtime.js";
 import { prepareScript } from "../src/scripts.js";
 import { WriteOutcome } from "../src/write-outcome.js";
-import { fakeServer, refuse, refusal } from "./fake-server.js";
+import { fakeServer, refuse, refusal, scratchRuntimeDir } from "./fake-server.js";
 
 const notSent = new HcmError("X", "x", undefined, undefined, "not_sent");
 const plain = new Error("x");
@@ -213,4 +217,183 @@ test("код, выполняемый на сервере, записывает �
   );
   await assert.rejects(broken.runCode(script, unsent));
   assert.equal(unsent.verdict("execute").sent, false);
+});
+
+const soapXml = (method: string, inner: string) =>
+  `<soap:Envelope xmlns:soap="http://www.w3.org/2003/05/soap-envelope/"><soap:Body><${method}Response>${inner}</${method}Response></soap:Body></soap:Envelope>`;
+const okScriptBody =
+  '<ResultData><Result VALUE-TYPE="Object"><error VALUE-TYPE="integer">0</error><error_text VALUE-TYPE="string"/><ticks VALUE-TYPE="integer">1</ticks><result VALUE-TYPE="Array"/><columns VALUE-TYPE="Array"/><data VALUE-TYPE="Object"/><total VALUE-TYPE="integer">0</total></Result></ResultData>';
+const warmRuntime = (baseUrl: string, fetch?: typeof globalThis.fetch) =>
+  new HcmRuntime({
+    name: "warm-network",
+    baseUrl,
+    username: "user",
+    password: "secret",
+    timeoutMs: 2000,
+    maxResponseBytes: 1024 * 1024,
+    outputLimitBytes: 8192,
+    runtimeDir: scratchRuntimeDir,
+    permissions: { write: true, execute: true },
+    ...(fetch ? { fetch } : {}),
+  });
+
+test("на открытой сессии отказ до соединения (ECONNREFUSED/DNS/certificate) и готовый AbortSignal дают not_sent, а после — indeterminate", async () => {
+  // 1. Живой сокет: закрываем сервер между LoadDoc и PutDoc → ECONNREFUSED на открытой сессии даёт not_sent.
+  let closeOnLoad = false;
+  let closed: Promise<void> | undefined;
+  const server = createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on("data", (c: Buffer) => chunks.push(c));
+    req.on("end", () => {
+      const body = Buffer.concat(chunks).toString("utf8");
+      const p = new URL(req.url ?? "/", "http://127.0.0.1").pathname;
+      if (p.endsWith("/main.htm"))
+        return res
+          .writeHead(200, { "set-cookie": "SessionID=w; Path=/" })
+          .end('<script>gFaApp.webSessionToken="t";</script>');
+      if (p.endsWith("/get_app_info"))
+        return res
+          .writeHead(200, { "content-type": "application/json" })
+          .end('{"default_db_name":"wt_data","databases":[]}');
+      if (p.endsWith("/get_form"))
+        return res
+          .writeHead(200, { "content-type": "application/xml" })
+          .end(
+            '<SPXML-FORM><sample><id TYPE="integer"/><name TYPE="string"/></sample></SPXML-FORM>',
+          );
+      const m = /<soap:Body><([A-Za-z0-9]+)/.exec(body)?.[1] ?? "Unknown";
+      res.writeHead(200, {
+        "content-type": "application/soap+xml",
+        "set-cookie": "SessionID=live; Path=/",
+        ...(m === "LoadDoc" && closeOnLoad ? { connection: "close" } : {}),
+      });
+      if (m === "OpenSession") res.end(soapXml(m, "<SessionID>42</SessionID>"));
+      else if (m === "CallMethod") res.end(soapXml(m, okScriptBody));
+      else if (m === "LoadDoc") {
+        const xml = soapXml(m, "<Data><sample><id>41</id><name>A</name></sample></Data>");
+        if (closeOnLoad)
+          closed = new Promise((done) =>
+            res.end(xml, () => {
+              server.close(() => done());
+              server.closeAllConnections();
+            }),
+          );
+        else res.end(xml);
+      } else res.end(soapXml(m, ""));
+    });
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  const live = warmRuntime(`http://127.0.0.1:${(server.address() as AddressInfo).port}/`);
+  try {
+    assert.equal((await live.call("execute.script", { code: "RESULT = [];" })).ok, true);
+    assert.equal(
+      (await live.call("objects.patch", { id: "41", patch: { name: "B" }, preview: true })).ok,
+      true,
+    );
+    closeOnLoad = true;
+    const patched = await live.call("objects.patch", { id: "41", patch: { name: "B" } });
+    await closed;
+    const scripted = await live.call("execute.script", { code: "RESULT = [];" });
+    for (const failed of [patched, scripted]) {
+      assert.equal(failed.error?.mutationOutcome, "not_sent");
+      assert.match(failed.error?.hint ?? "", /Проверить, что сервер запущен/);
+      assert.doesNotMatch(failed.error?.hint ?? "", /Запрос на запись ушёл/);
+    }
+  } finally {
+    server.closeAllConnections();
+    if (!closed) await new Promise<void>((r) => server.close(() => r()));
+    await live.close().catch(() => undefined);
+  }
+
+  // 2. Классификация сетевых отказов до/после соединения и готового AbortSignal.
+  const coded = (code: string) =>
+    Object.assign(new TypeError("fetch failed"), {
+      cause: Object.assign(new Error(code), { code }),
+    });
+  const preConnect: [string, Error, RegExp][] = [
+    ["refused", coded("ECONNREFUSED"), /Проверить, что сервер запущен/],
+    ["unknown_host", coded("ENOTFOUND"), /Проверить адрес и порт подключения/],
+    ["unreachable", coded("EHOSTUNREACH"), /Проверить адрес и порт подключения/],
+    ["certificate", coded("DEPTH_ZERO_SELF_SIGNED_CERT"), /NODE_EXTRA_CA_CERTS/],
+  ];
+  const afterConnect: [string, Error][] = [
+    ["tls", coded("ERR_SSL_WRONG_VERSION_NUMBER")],
+    ["timeout", coded("ETIMEDOUT")],
+    ["reset", coded("ECONNRESET")],
+    ["aborted", new DOMException("aborted", "AbortError")],
+    ["failed", new TypeError("fetch failed")],
+  ];
+  for (const [net, err, sent] of [
+    ...preConnect.map(([n, f]) => [n, f, false] as const),
+    ...afterConnect.map(([n, f]) => [n, f, undefined] as const),
+  ]) {
+    const tr = new HttpTransport({
+      baseUrl: "https://server.invalid/",
+      timeoutMs: 1000,
+      fetch: async () => {
+        throw err;
+      },
+    });
+    await assert.rejects(
+      tr.send("/x"),
+      (e: unknown) =>
+        e instanceof WsHcmApiError && e.details?.network === net && e.requestSent === sent,
+    );
+  }
+  let nextErr: Error | undefined;
+  const rt = warmRuntime("https://server.invalid/", async (input, init) => {
+    const body = typeof init?.body === "string" ? init.body : "";
+    if (nextErr && body.includes("<CallMethod ")) throw nextErr;
+    if (new URL(String(input)).pathname.endsWith("/main.htm"))
+      return new Response('<script>gFaApp.webSessionToken="t";</script>', {
+        headers: { "set-cookie": "SessionID=w; Path=/" },
+      });
+    const m = /<soap:Body><([A-Za-z0-9]+)/.exec(body)?.[1] ?? "CallMethod";
+    return new Response(
+      soapXml(m, m === "OpenSession" ? "<SessionID>42</SessionID>" : okScriptBody),
+      {
+        headers: { "content-type": "application/soap+xml", "set-cookie": "SessionID=o; Path=/" },
+      },
+    );
+  });
+  try {
+    assert.equal((await rt.call("execute.script", { code: "RESULT = [];" })).ok, true);
+    for (const [net, err, hint] of preConnect) {
+      nextErr = err;
+      const r = await rt.call("execute.script", { code: "RESULT = [];" });
+      assert.equal(r.error?.mutationOutcome, "not_sent", net);
+      assert.match(r.error?.hint ?? "", hint, net);
+    }
+    for (const [net, err] of afterConnect) {
+      nextErr = err;
+      const r = await rt.call("execute.script", { code: "RESULT = [];" });
+      assert.equal(r.error?.mutationOutcome, "indeterminate", net);
+      assert.match(r.error?.hint ?? "", /Запрос на запись ушёл/, net);
+    }
+    nextErr = undefined;
+    const preAborted = await withRequestSignal(AbortSignal.abort(), () =>
+      rt.call("execute.script", { code: "RESULT = [];" }),
+    );
+    assert.equal(preAborted.error?.mutationOutcome, "not_sent");
+  } finally {
+    nextErr = undefined;
+    await rt.close().catch(() => undefined);
+  }
+
+  // 3. HTTP 500 при OpenSession обрывает пакетный objects.get и sql: в runtime.query без маскировки.
+  let openCalls = 0;
+  const loginFail = warmRuntime("http://127.0.0.1:9/", async (_i, init) => {
+    if (typeof init?.body === "string" && init.body.includes("<OpenSession")) openCalls++;
+    return new Response("Internal Server Error", { status: 500 });
+  });
+  try {
+    const getRes = await loginFail.call("objects.get", { ids: ["1", "2", "3"], dbName: "wt_data" });
+    assert.equal(getRes.error?.code, "PLATFORM_HTTP");
+    assert.equal(openCalls, 1);
+    const sqlRes = await loginFail.call("runtime.query", { query: "sql: SELECT 1" });
+    assert.equal(sqlRes.error?.mutationOutcome, "not_sent");
+    assert.doesNotMatch(sqlRes.error?.message ?? "", /SQL-запрос/);
+  } finally {
+    await loginFail.close().catch(() => undefined);
+  }
 });

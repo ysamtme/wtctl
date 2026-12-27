@@ -346,7 +346,10 @@ export class WebSession {
   }
 
   /** Один штатный heartbeat; ограниченное по времени закрытие сокета — до возврата сводки. */
-  heartbeat(input: WebSocketHeartbeatInput = {}): Promise<WebSocketHeartbeatData> {
+  heartbeat(
+    input: WebSocketHeartbeatInput = {},
+    options?: RequestOptions,
+  ): Promise<WebSocketHeartbeatData> {
     if (this.#closed)
       return Promise.reject(
         new WsHcmApiError("protocol", "Сессия web закрыта.", { requestSent: false }),
@@ -357,7 +360,7 @@ export class WebSession {
           requestSent: false,
         }),
       );
-    const pending = webSocketHeartbeat(this.transport, this.webSocketFactory, input);
+    const pending = webSocketHeartbeat(this.transport, this.webSocketFactory, input, options);
     this.#heartbeat = pending;
     void pending
       .finally(() => {

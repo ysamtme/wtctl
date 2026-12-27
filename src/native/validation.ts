@@ -98,8 +98,10 @@ export function validate(value: unknown, schema: Schema, path = "args"): void {
         throw new ArgumentError(`${path}.${key}: обязательное значение не задано.`);
     for (const [key, child] of Object.entries(object)) {
       const childSchema = Object.hasOwn(properties, key) ? properties[key] : undefined;
-      if (childSchema) validate(child, childSchema, `${path}.${key}`);
-      else if (schema.additionalProperties === false)
+      if (childSchema) {
+        if (child === undefined) continue;
+        validate(child, childSchema, `${path}.${key}`);
+      } else if (schema.additionalProperties === false)
         throw new ArgumentError(`${path}.${key}: такого аргумента у операции нет.`);
       else if (schema.additionalProperties && typeof schema.additionalProperties === "object")
         validate(child, schema.additionalProperties as Schema, `${path}.${key}`);
@@ -147,10 +149,12 @@ function normalized(value: unknown, schema: Schema): unknown {
   if (schema.type === "object" && value && typeof value === "object") {
     const properties = (schema.properties ?? {}) as Record<string, Schema>;
     return Object.fromEntries(
-      Object.entries(value).map(([key, child]) => [
-        key,
-        normalized(child, Object.hasOwn(properties, key) ? properties[key]! : {}),
-      ]),
+      Object.entries(value)
+        .filter(([key, child]) => !(child === undefined && Object.hasOwn(properties, key)))
+        .map(([key, child]) => [
+          key,
+          normalized(child, Object.hasOwn(properties, key) ? properties[key]! : {}),
+        ]),
     );
   }
   return value;

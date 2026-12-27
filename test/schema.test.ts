@@ -1146,3 +1146,32 @@ test("schema.get не маскирует сетевые ошибки, 401/403/50
     }
   }
 });
+
+test("встроенный тип binary не даёт ложной заметки, а заголовки полей раскрывают ms_tools.get_const и i18n.t", async () => {
+  const fileForms = new Map(forms);
+  fileForms.set(
+    "x-local://wtv/wtv_file_source.xmd",
+    wrap(`<file_source>
+      <data TYPE="binary"/>
+      <url TYPE="string" TITLE="ms_tools.get_const('c_last')"/>
+      <label TYPE="string" TITLE="i18n.t('worker')"/>
+      <wrapped TYPE="string" TITLE="##ms_tools.get_const('c_full')##"/>
+      <missing TYPE="string" TITLE="ms_tools.get_const('c_missing')"/>
+    </file_source>`),
+  );
+  fileForms.set("x-local://i18n/common/ru/const.json", JSON.stringify({ worker: "Сотрудник" }));
+  fileForms.set("x-local://i18n/common/en/const.json", JSON.stringify({ worker: "Employee" }));
+  const { reader } = fixture({ forms: fileForms });
+
+  const ru = await reader.get({ type: "file_source" });
+  assert.deepEqual(ru.notes, []);
+  assert.equal(ru.fields.find((field) => field.path === "data")?.type, "binary");
+  assert.equal(ru.fields.find((field) => field.path === "url")?.title, "Фамилия");
+  assert.equal(ru.fields.find((field) => field.path === "label")?.title, "Сотрудник");
+  assert.equal(ru.fields.find((field) => field.path === "wrapped")?.title, "ФИО");
+  assert.equal(ru.fields.find((field) => field.path === "missing")?.title, undefined);
+
+  const en = await reader.get({ type: "file_source", language: "english" });
+  assert.equal(en.fields.find((field) => field.path === "url")?.title, "Surname");
+  assert.equal(en.fields.find((field) => field.path === "label")?.title, "Employee");
+});
