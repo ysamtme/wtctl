@@ -15,7 +15,7 @@ export interface LogListInput {
 }
 /** Аргументы readLog: файл и сколько читать. */
 export interface LogReadInput {
-    /** Имя файла лога из listLogs. */
+    /** Имя файла лога или короткое имя типа лога (например xhttp) из listLogs. */
     readonly file: string;
     /** Сколько байт с конца файла читать; по умолчанию: у readLog — сколько помещается в ответ, у searchLogs и followLog — до 512 КБ. Вместе с full не задаётся. */
     readonly tailBytes?: number;

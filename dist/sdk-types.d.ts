@@ -1,5 +1,21 @@
 import type { OperationError, OperationResult } from "./contracts.js";
+import type { HcmError } from "./errors.js";
+import type { LogSearchInput } from "./logs.js";
 import type { ServerDatabase } from "./server-info.js";
+/** Дополнительные настройки одного вызова метода HcmClient. */
+export interface HcmCallOptions {
+    /** Сигнал отмены: прерывает HTTP-запрос или серию запросов вызова. */
+    readonly signal?: AbortSignal;
+}
+/** Настройки области жизни клиента для withHcmClient и client.use. */
+export interface HcmScopeOptions<T = unknown> {
+    /**
+     * Обработчик сбоя закрытия подключения после успешного выполнения action:
+     * вместо выброса HcmCleanupError вызывается этот обработчик, а withHcmClient / use возвращает value.
+     * Если сам action завершился ошибкой, пробрасывается исходная ошибка, а onCleanupError не вызывается.
+     */
+    readonly onCleanupError?: (error: HcmError, value: T) => void | Promise<void>;
+}
 /** Поля объекта или строки каталога: имя поля — значение. */
 export type HcmData = Record<string, unknown>;
 /** Сведения о вызове: операция, подключение, время, признак сохранённого ответа. */
@@ -8,7 +24,7 @@ export type ResultMeta = OperationResult["meta"];
 export interface StoredResultData {
     /** Начало данных. Это не все данные. */
     readonly preview: unknown;
-    /** ID сохранённого результата: его читают readResult и exportResult. */
+    /** ID сохранённого результата: его читают readAllResult, readResult и exportResult. */
     readonly resultId: string;
     /** Какие операции читают сохранённый ответ. */
     readonly hint?: string;
@@ -84,6 +100,8 @@ export interface CreateInput<T extends object = HcmData> {
     readonly dbName?: string;
     /** Адрес формы типа; по умолчанию — та, что сервер объявляет для типа, как в schema.get. */
     readonly formUrl?: string;
+    /** Только проверить поля, форму и базу без выделения ID и записи; право write не требуется. */
+    readonly preview?: boolean;
 }
 /** Одна операция правки: set записывает value по path, remove удаляет path. */
 export type PatchOperation = {
@@ -99,10 +117,12 @@ export type PatchOperation = {
     /** Путь в документе. */
     readonly path: string;
 };
-/** Что изменить в объекте: patch, remove или resave. */
+/** Что изменить в объекте: patch, patchFiles, remove или resave. */
 export interface PatchOptions {
     /** Что записать: {path: value} или список операций. */
     readonly patch?: HcmData | readonly PatchOperation[];
+    /** Локальные текстовые файлы UTF-8 для записи в строковые поля: {путь_поля: путь_к_файлу}. */
+    readonly patchFiles?: Readonly<Record<string, string>>;
     /** Пути, которые удалить из документа. */
     readonly remove?: readonly string[];
     /** fingerprint из чтения: если объект с тех пор изменился, запись отклоняется с CONFLICT. */
@@ -112,12 +132,41 @@ export interface PatchOptions {
     /** Сохранить документ, даже если правка ничего не меняет: сервер заново заполняет поля-копии из связанных объектов. */
     readonly resave?: boolean;
 }
+/** Аргументы пакетного удаления delete({ ids, permanent: true }). */
+export interface DeleteManyInput {
+    /** ID объектов для удаления, от 1 до 100. */
+    readonly ids: readonly string[];
+    /** Обязателен: удаление безвозвратное, корзины нет. */
+    readonly permanent: true;
+    /** Ожидаемый тип объектов. */
+    readonly type?: string;
+    /** База сервера, если объекты лежат не в основной базе. */
+    readonly dbName?: string;
+    /** Каталог для проверки удаления; без него клиент выбирает каталог сам, если он у типа один. */
+    readonly catalog?: string;
+    readonly id?: never;
+    readonly url?: never;
+    readonly ignoreMissing?: never;
+}
 /** Аргументы delete помимо объекта. */
 export interface DeleteOptions {
     /** Обязателен: удаление безвозвратное, корзины нет. */
     readonly permanent: true;
     /** Каталог объекта для проверки наличия и исчезновения; без него клиент выбирает каталог сам, если он у типа один (иначе verification:"server"). */
     readonly catalog?: string;
+    /** true — не считать ошибкой отсутствие объекта на сервере при чтении до удаления: вернуть MissingDeletedObjectData. */
+    readonly ignoreMissing?: boolean;
+}
+/** Ответ delete с ignoreMissing:true, когда объекта с таким ID или адресом на сервере нет. */
+export interface MissingDeletedObjectData {
+    /** Объект отсутствовал на сервере до удаления; запрос на удаление не отправлялся. */
+    readonly missing: true;
+    /** ID объекта из аргументов вызова, если он был указан. */
+    readonly id?: string;
+    /** Адрес документа из аргументов вызова, если он был указан. */
+    readonly url?: string;
+    /** Исход записи: запрос на удаление не отправлялся. */
+    readonly mutationOutcome: "not_sent";
 }
 /** Значение в условии поиска. */
 export type FilterValue = string | number | boolean | null;
@@ -222,6 +271,13 @@ export interface BatchStep {
     readonly args?: HcmData;
     /** Имя шага для ссылок из следующих шагов: латинские буквы, цифры и _, первой не цифра. */
     readonly as?: string;
+}
+/** Аргументы searchLogEvents: фильтры поиска и повторы при временной недоступности файла лога. */
+export interface LogSearchEventsInput extends LogSearchInput {
+    /** Сколько раз повторить чтение страницы при LOG_READ_UNAVAILABLE (0–10, по умолчанию 3). */
+    readonly maxRetries?: number;
+    /** Задержка перед повтором при LOG_READ_UNAVAILABLE в миллисекундах (0–60000, по умолчанию 2000). */
+    readonly retryDelayMs?: number;
 }
 /** Аргументы batch. */
 export interface BatchInput {

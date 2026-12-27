@@ -4,46 +4,52 @@ const require = __wtctlRequire(import.meta.url);
 import {
   HcmRuntime,
   ReplyPacker,
-  ResultStore,
-  buildLogFollowCursor,
-  maxLogTailBytes,
-  parseLogEvents,
-  sliceEventsAfterCursorToken
-} from "../chunks/chunk-QB6MZVEV.js";
+  ResultStore
+} from "../chunks/chunk-KVVU7E3H.js";
 import {
   VERSION,
   discoverOperations,
-  errorInFrontendTerms,
   guide,
   guideTopics,
   operationHelp
-} from "../chunks/chunk-M63XXHDB.js";
+} from "../chunks/chunk-WO5EG2QY.js";
 import {
   HcmError,
   MAX_CONFIG_BYTES,
+  MAX_OUTPUT_LIMIT_BYTES,
+  MAX_TIMEOUT_MS,
+  MIN_OUTPUT_LIMIT_BYTES,
+  MIN_TIMEOUT_MS,
   XmlDocument,
+  buildLogFollowCursor,
   configExample,
   defaultConfigPath,
   describeHcmOperation,
+  errorInFrontendTerms,
+  executeScriptJson,
   fileExistsUrl,
+  isLogTypeName,
   isSimilarName,
   listConnections,
   listHcmOperations,
   loadConfigWithDefaults,
   logEntry,
   markServedByMcp,
+  maxLogTailBytes,
   operationEffect,
   parseConfiguration,
+  parseLogEvents,
   removeConnection,
   rpcValue,
   sameData,
   saveLocalFile,
   similarHint,
+  sliceEventsAfterCursorToken,
   updateConnection,
   withConnection,
   withoutFalseOffset
-} from "../chunks/chunk-ECNLDFM4.js";
-import "../chunks/chunk-O4SU4I6F.js";
+} from "../chunks/chunk-2ZKTWVY2.js";
+import "../chunks/chunk-B2YFOVPZ.js";
 import {
   ArgumentError,
   buildXml,
@@ -52,7 +58,7 @@ import {
   rawXmlElement,
   resolvePhysicalDocumentLocation,
   unwrapLoadDocSoapXml
-} from "../chunks/chunk-LX7NOYWD.js";
+} from "../chunks/chunk-4NTTACUS.js";
 import "../chunks/chunk-LV7Y4FOL.js";
 
 // src/cli/bin.ts
@@ -95,6 +101,18 @@ var GLOBAL_OPTIONS = [
   { name: "json", type: "boolean", description: "Вывести в JSON (синоним --format json)." },
   { name: "quiet", short: "q", type: "boolean", description: "Без лишних сообщений в stderr." },
   { name: "yes", short: "y", type: "boolean", description: "Подтверждать действия без вопроса." },
+  {
+    name: "output-limit-bytes",
+    type: "string",
+    valueLabel: "N",
+    description: "Предел ответа в байтах (1024–33554432)."
+  },
+  {
+    name: "timeout-ms",
+    type: "string",
+    valueLabel: "N",
+    description: "Таймаут запроса к серверу в мс (1–600000)."
+  },
   {
     name: "password-stdin",
     type: "boolean",
@@ -268,6 +286,7 @@ var CLI_COMMANDS = [
           {
             name: "timeout-ms",
             type: "string",
+            overridesGlobal: true,
             valueLabel: "N",
             description: "Ожидание ответа в миллисекундах: от 250 до 10000, по умолчанию 5000."
           }
@@ -296,7 +315,8 @@ var CLI_COMMANDS = [
     group: "data",
     summary: "Поля типа объекта.",
     usage: [
-      "wtctl schema (ТИП [ТЕКСТ | --search ТЕКСТ] | --url АДРЕС [--search ТЕКСТ]) [--path ПУТЬ] [--deep] [--origin own,inherited,custom,catalog] [--kind ID] [--include methods] [--language ЯЗЫК] [--limit N] [--cursor N]"
+      "wtctl schema [ТИП] [--url АДРЕС] [--search ТЕКСТ] [--path ПУТЬ] [--deep] [--origin own,inherited,custom,catalog] [--kind ID] [--include methods] [--language ЯЗЫК] [--limit N] [--cursor N]",
+      "wtctl schema ТИП ТЕКСТ [--limit N] [--cursor N]"
     ],
     options: [
       { name: "url", type: "string", valueLabel: "АДРЕС", description: "Адрес формы XMD." },
@@ -321,6 +341,7 @@ var CLI_COMMANDS = [
       cursorOption()
     ],
     notes: [
+      "Нужен ТИП, --url или оба вместе (при --url поиск задаётся через --search).",
       "Без --search показывает верхний уровень, с ним ищет на любой глубине.",
       "query:true — поле есть в каталоге и годится для query; computed:true — вычисляемое.",
       "cutBySize — страница короче запрошенной."
@@ -420,8 +441,9 @@ var CLI_COMMANDS = [
           {
             name: "ids",
             type: "string",
+            repeatable: true,
             valueLabel: "ID,ID,…",
-            description: "Несколько ID через запятую, до 100."
+            description: "Несколько ID через запятую или повтор флага, до 100."
           },
           {
             name: "fields",
@@ -440,8 +462,8 @@ var CLI_COMMANDS = [
         name: "create",
         summary: "Создать новый объект.",
         usage: [
-          "wtctl object create ТИП -s путь=значение [--set-json путь=JSON]",
-          String.raw`wtctl object create ТИП (--input-file object.json | --stdin | --args '{\"name\":\"…\"}')`
+          "wtctl object create ТИП -s путь=значение [--set-json путь=JSON] [--preview]",
+          String.raw`wtctl object create ТИП (-i object.json | --stdin | --args '{\"name\":\"…\"}') [--preview]`
         ],
         options: [
           ...SET_OPTIONS,
@@ -450,6 +472,11 @@ var CLI_COMMANDS = [
             "Прочитать JSON объекта из stdin.",
             "JSON объекта строкой аргумента."
           ),
+          {
+            name: "preview",
+            type: "boolean",
+            description: "Проверить поля, форму и базу без выделения ID и создания."
+          },
           {
             name: "form-url",
             type: "string",
@@ -465,19 +492,27 @@ var CLI_COMMANDS = [
         ],
         notes: [
           "Поля задаются через -s/--set, --set-json (вложенные пути через точку), --input-file, --stdin или --args.",
-          "Ответ — id нового объекта и mutationOutcome."
+          "--preview проверяет поля, форму и базу без создания объекта и работает при правах только на чтение.",
+          "Ответ — id нового объекта и mutationOutcome (или сводка предпросмотра при --preview)."
         ]
       },
       {
         name: "patch",
         summary: "Изменить поля существующего объекта.",
         usage: [
-          "wtctl object patch [ТИП] ID -s путь=значение [--set-json путь=JSON] [--remove путь] [--preview]",
-          "wtctl object patch [ТИП] ID --input-file patch.json [--preview] [--resave] [--expected-fingerprint ОТПЕЧАТОК]"
+          "wtctl object patch [ТИП] ID -s путь=значение [--set-file путь=файл] [--remove путь] [--preview]",
+          "wtctl object patch [ТИП] ID -i patch.json [--preview] [--resave] [--expected-fingerprint ОТПЕЧАТОК]"
         ],
         options: [
           ...OBJECT_TARGET_OPTIONS,
           ...SET_OPTIONS,
+          {
+            name: "set-file",
+            type: "string",
+            repeatable: true,
+            valueLabel: "ПУТЬ=ФАЙЛ",
+            description: "Задать строковое поле из локального файла UTF-8; флаг повторяемый."
+          },
           {
             name: "remove",
             type: "string",
@@ -504,9 +539,9 @@ var CLI_COMMANDS = [
           }
         ],
         notes: [
-          "patch.json — {путь: значение}, [{op:'set'|'remove', path, value}] или {patch:{…}, remove:[пути]}.",
+          "patch.json — {путь: значение}, [{op:'set'|'remove', path, value}] или {patch:{…}, patchFiles:{…}, remove:[пути]}.",
           "Путь: name; a.b; items[0]; custom_elems.custom_elem[name=код].value.",
-          "Флаги -s/--set, --set-json и --remove сочетаются с --input-file, --preview и --resave.",
+          "Флаги -s/--set, --set-json, --set-file и --remove сочетаются с --input-file, --preview и --resave.",
           "Объект можно задать и флагами: (--id ID | --url АДРЕС) [--type ТИП] вместо [ТИП] ID.",
           "Правка, которая ничего не меняет, не записывается (noop:true). Ответ — changes и mutationOutcome."
         ]
@@ -548,10 +583,20 @@ var CLI_COMMANDS = [
       },
       {
         name: "delete",
-        summary: "Удалить объект безвозвратно.",
-        usage: ["wtctl object delete [ТИП] ID [--permanent] [--catalog КАТАЛОГ]"],
+        summary: "Удалить один или несколько объектов безвозвратно.",
+        usage: [
+          "wtctl object delete [ТИП] ID [ID …] [--permanent] [--catalog КАТАЛОГ]",
+          "wtctl object delete --ids ID,ID,… [--type ТИП] [--permanent]"
+        ],
         options: [
           ...OBJECT_TARGET_OPTIONS,
+          {
+            name: "ids",
+            type: "string",
+            repeatable: true,
+            valueLabel: "ID,ID,…",
+            description: "Несколько ID через запятую (до 100); флаг повторяемый."
+          },
           {
             name: "permanent",
             type: "boolean",
@@ -565,17 +610,17 @@ var CLI_COMMANDS = [
           }
         ],
         notes: [
-          "Объект можно задать и флагами: (--id ID | --url АДРЕС) [--type ТИП] вместо [ТИП] ID.",
+          "Объект можно задать и флагами: (--id ID | --url АДРЕС) [--type ТИП] вместо [ТИП] ID; несколько объектов — позиционно или через --ids (до 100).",
           "Вопрос [y/N] появляется, только когда stdin, stdout и stderr подключены к терминалу; иначе обязателен --permanent, даже при --yes.",
-          "Ответ — mutationOutcome и verification."
+          "Ответ — mutationOutcome и verification (для списка — items, total, deleted, failed)."
         ]
       }
     ],
     notes: [
-      "ТИП перед ID не обязателен: с ним команда проверяет, что объект этого типа.",
-      "Путь (для patch): name; a.b; items[0]; custom_elems.custom_elem[name=код].value.",
-      "Ввод: -s/--set, --set-json, --input-file, --stdin, --args (для patch также --remove, --preview, --resave).",
-      "get, patch, edit и delete принимают (--id ID | --url АДРЕС) [--type ТИП] вместо [ТИП] ID."
+      "ТИП перед ID необязателен: с ним проверяется тип объекта.",
+      "Путь (patch): name; a.b; items[0]; custom_elems.custom_elem[name=код].value.",
+      "Ввод: -s/--set, --set-json, --input-file, --stdin, --args, --preview (patch: --set-file, --remove, --resave).",
+      "get, patch, edit и delete принимают --id/--url [--type]; get и delete — несколько ID (до 100)."
     ]
   },
   {
@@ -619,18 +664,23 @@ var CLI_COMMANDS = [
     group: "code",
     summary: "Выполнить код на сервере (SP-XML Script).",
     usage: [
+      String.raw`wtctl exec --input-file script.js [--params-file params.json | --params '{\"name\":\"…\"}'] [--json-result]`,
+      "wtctl exec --stdin [--json-result]",
       "wtctl exec 'КОД' [-p ключ=значение] [--param-json ключ=JSON]",
-      "wtctl exec 'КОД' --params-file params.json",
-      String.raw`wtctl exec --input-file script.js [--params-file params.json | --params '{\"name\":\"…\"}']`,
-      "wtctl exec --stdin"
+      "wtctl exec 'КОД' --params-file params.json"
     ],
     options: [
       ...inputOptions(
-        "Файл с кодом SP-XML Script.",
+        "Файл с кодом SP-XML Script (для многострочного кода).",
         "Прочитать код из stdin.",
         "Код в аргументе команды.",
         "КОД"
       ),
+      {
+        name: "json-result",
+        type: "boolean",
+        description: "Кодировать RESULT через EncodeJson и вернуть JSON с типами number, boolean и null (64-битные ID — строкой)."
+      },
       {
         name: "params",
         short: "p",
@@ -654,7 +704,8 @@ var CLI_COMMANDS = [
       }
     ],
     notes: [
-      "Код присваивает массив RESULT, например RESULT = [{name: doc.TopElem.name + ''}]; числа и логические приходят строками.",
+      "Для многострочного кода используются --input-file или --stdin: на Windows wtctl.cmd обрезает позиционный аргумент по переносу строки.",
+      "Код присваивает массив RESULT, например RESULT = [{name: doc.TopElem.name + ''}]; без --json-result числа и логические приходят строками.",
       "String() в ответ не попадает, дата — не везде: приводить к строке так — x + '', StrDate(d).",
       "Ошибка кода — в error.details.scriptError. Нужно право execute; отката нет."
     ]
@@ -1372,6 +1423,7 @@ var CLI_COMMANDS = [
           {
             name: "timeout-ms",
             type: "string",
+            overridesGlobal: true,
             valueLabel: "N",
             description: "Таймаут запросов к серверу в миллисекундах."
           },
@@ -1384,6 +1436,7 @@ var CLI_COMMANDS = [
           {
             name: "output-limit-bytes",
             type: "string",
+            overridesGlobal: true,
             valueLabel: "N",
             description: "Предел размера вывода в байтах."
           },
@@ -1556,10 +1609,31 @@ var CLI_COMMANDS = [
     ]
   },
   {
+    name: "sdk",
+    group: "config",
+    summary: "Путь к SDK: path.",
+    subcommands: [
+      {
+        name: "path",
+        summary: "Путь и file:// URL точки входа SDK (dist/index.js).",
+        usage: ["wtctl sdk path", "wtctl sdk path --format raw", "wtctl sdk path --json"],
+        notes: [
+          "К серверу не обращается и файл подключений не читает.",
+          "С --format raw печатает путь к dist/index.js; в JSON возвращает {path, url, version}."
+        ]
+      }
+    ],
+    notes: [
+      "К серверу не обращается и файл подключений не читает.",
+      "Позволяет скриптам импортировать установленный SDK без ручного поиска пакета."
+    ]
+  },
+  {
     name: "version",
     group: "config",
     summary: "Версия клиента.",
-    usage: ["wtctl version"]
+    usage: ["wtctl version"],
+    notes: ["С --json включает поле sdk ({path, url}) с точкой входа SDK."]
   }
 ];
 var DEFAULT_CLI_REGISTRY = {
@@ -2039,12 +2113,15 @@ function enumOption(args, name, allowed, message) {
 function rejectPasswordStdin(args, message, hint) {
   if (args.options["password-stdin"]) throw new CliInputError(message, hint);
 }
-function usesLocalFormat(args) {
+function usesLocalOption(args, name) {
   const [command, action] = args.positionals;
   if (!command || !action) return false;
   const spec = lookupCommand(command);
   const sub = spec ? lookupSubcommand(spec, action) : void 0;
-  return sub?.options?.some((option) => option.name === "format" && option.overridesGlobal === true) === true;
+  return sub?.options?.some((option) => option.name === name && option.overridesGlobal === true) === true;
+}
+function usesLocalFormat(args) {
+  return usesLocalOption(args, "format");
 }
 function usesLocalFormatArgv(argv) {
   const { subcommandSpec } = locateCommand(argv, getIndex(DEFAULT_CLI_REGISTRY));
@@ -2060,21 +2137,30 @@ import { basename, resolve } from "node:path";
 var USAGE = "wtctl [--config ФАЙЛ] [-c ИМЯ] [--format ВИД | --json] КОМАНДА …";
 var NOTES = [
   "Аргументы и примеры команды: wtctl help КОМАНДА [ПОДКОМАНДА].",
-  "В терминале выводятся таблицы, сводки и текст; при перенаправлении (в скриптах и pipe) и с --json — JSON {ok, data, meta} (help, guide и completion без --json печатают текст).",
-  "Форматы: table — читаемый вывод и при перенаправлении; jsonl — по объекту JSON на строку; raw — данные как есть. У result read/export свой --format.",
-  "Код выхода: 0 — успех, 1 — ошибка операции, записи в stdout или закрытия сессии, 2 — ошибка аргументов, 3 — ответ сохранён локально (result read/export или --output).",
-  "С --output в JSON сводка идёт в stdout (при ошибке в файл — ok:false); в остальных форматах — в stderr (если перенаправлены оба потока — в stdout; -q скрывает), при отказе файл не создаётся (кроме check/run); help/guide/completion без --json пишут без сводки.",
-  "ID передаётся строкой: 0x… или десятичной записью. При коде 1, 3 или error.mutationOutcome = indeterminate запись не повторять без проверки объекта."
+  "Без файла подключения: WTCTL_URL, WTCTL_USERNAME, WTCTL_PASSWORD.",
+  "В терминале — таблицы, сводки и текст; при перенаправлении и с --json — JSON {ok, data, meta} (help, guide и completion без --json печатают текст).",
+  "Форматы: table — читаемый вывод; jsonl — по объекту на строку; raw — как есть. У result read/export свой --format.",
+  "Код выхода: 0 — успех, 1 — ошибка, 2 — аргументы, 3 — ответ сохранён локально (result read/export или --output).",
+  "С --output: в JSON сводка идёт в stdout (при ошибке в файл — ok:false); иначе — в stderr (-q скрывает), при отказе файл не создаётся (кроме check/run).",
+  "ID — строкой (0x… или десятичной). При коде 1, 3 или mutationOutcome=indeterminate запись не повторять без проверки."
 ];
 function helpCommand(command) {
   return command !== void 0 && command !== "help" && lookupCommand(command) !== void 0 ? `wtctl help ${command}` : "wtctl help";
 }
+var COMMAND_SUGGESTIONS = {
+  script: ["exec"]
+};
 function topic(command) {
   const spec = lookupCommand(command);
   if (spec !== void 0) return spec;
-  const near = [...visibleCommands().map((item) => item.name), "help"].filter(
-    (name) => isSimilarName(name, command)
-  );
+  const lower = command.toLowerCase();
+  const suggested = Object.hasOwn(COMMAND_SUGGESTIONS, lower) ? COMMAND_SUGGESTIONS[lower] : [];
+  const near = [
+    ...suggested,
+    ...[...visibleCommands().map((item) => item.name), "help"].filter(
+      (name) => isSimilarName(name, command)
+    )
+  ];
   throw new CliInputError(
     printableName(command) ? `Команды wtctl ${command} нет.` : "Неизвестная команда.",
     similarHint(near).trimEnd() || void 0
@@ -2411,9 +2497,21 @@ function parsePatchFlags(entries) {
     return { op: "set", path: parsed.key, value: parsed.value };
   });
 }
+function parseSetFileFlags(entries) {
+  const result = {};
+  for (const entry of entries) {
+    const parsed = parseKeyValue(entry, "set-file", "ПУТЬ=ФАЙЛ", "string", true);
+    const filePath = String(parsed.value);
+    if (!filePath.trim()) throw new CliInputError("Для --set-file нужен путь к файлу после «=».");
+    if (Object.hasOwn(result, parsed.key))
+      throw new CliInputError(`Путь «${parsed.key}» задан в --set-file больше одного раза.`);
+    setOwnProperty(result, parsed.key, filePath);
+  }
+  return result;
+}
 function isWholePatchInput(input) {
   const keys = Object.keys(input);
-  return keys.length > 0 && keys.every((key) => key === "patch" || key === "remove") && (!("patch" in input) || input.patch !== null && typeof input.patch === "object") && (!("remove" in input) || Array.isArray(input.remove));
+  return keys.length > 0 && keys.every((key) => key === "patch" || key === "patchFiles" || key === "remove") && (!("patch" in input) || input.patch !== null && typeof input.patch === "object") && (!("patchFiles" in input) || isPlainObject(input.patchFiles)) && (!("remove" in input) || Array.isArray(input.remove));
 }
 function objectToSetOps(record) {
   return Object.entries(record).map(([path, value]) => ({ op: "set", path, value }));
@@ -2460,17 +2558,22 @@ function mergePatchInput(base, flagOps, resave) {
     return Array.isArray(base) || Object.keys(base).length || !resave ? { patch: base } : {};
   }
   let baseOps;
+  let patchFiles;
   if (Array.isArray(base)) {
     baseOps = base;
   } else if (isWholePatchInput(base)) {
     const record = base;
+    patchFiles = record.patchFiles;
     const setOps = Array.isArray(record.patch) ? record.patch : record.patch !== void 0 ? objectToSetOps(record.patch) : [];
     const removeOps = Array.isArray(record.remove) ? record.remove.map((path) => ({ op: "remove", path })) : [];
     baseOps = [...setOps, ...removeOps];
   } else {
     baseOps = objectToSetOps(base);
   }
-  return { patch: [...baseOps, ...flagOps] };
+  return {
+    patch: [...baseOps, ...flagOps],
+    ...patchFiles === void 0 ? {} : { patchFiles }
+  };
 }
 function buildCreateData(base, entries) {
   const data = base ? structuredClone(base) : {};
@@ -2784,6 +2887,51 @@ async function queryCommand(args, io) {
     }
   };
 }
+function objectTargetOrMany(args) {
+  const rawIds = repeatedOption(args, "ids");
+  const ids = rawIds.length > 0 ? rawIds.flatMap((entry) => entry.split(/[\s,]+/).filter(Boolean)) : void 0;
+  const rest = args.positionals.slice(2);
+  const id = stringOption(args, "id");
+  const url = stringOption(args, "url");
+  const type = stringOption(args, "type");
+  const dbName = stringOption(args, "db-name");
+  const checkTypeAndDb = () => {
+    for (const value of [type, dbName])
+      if (value !== void 0 && !value.trim())
+        throw new CliInputError("База и тип объекта должны быть непустыми строками.");
+  };
+  const validateIds = (list) => {
+    if (list.length === 0) throw new CliInputError("Нужен хотя бы один ID объекта.");
+    if (list.length > 100)
+      throw new CliInputError("За один вызов можно указать не больше 100 объектов.");
+    for (const given of list)
+      assertObjectId(given, "Объект задают [ТИП] ID [ID …], --id ID, --ids ID,ID или --url АДРЕС.");
+  };
+  if (ids !== void 0) {
+    if (rest.length > 0 || id !== void 0 || url !== void 0)
+      throw new CliInputError("--ids задаётся без [ТИП] ID, --id и --url.");
+    checkTypeAndDb();
+    validateIds(ids);
+    return { ids, ...optional("type", type), ...optional("dbName", dbName) };
+  }
+  if (rest.length >= 2 && !(rest.length === 2 && IDENTIFIER_RE.test(rest[0]))) {
+    if (id !== void 0 || url !== void 0)
+      throw new CliInputError("Объект задан и аргументом, и через --id или --url.");
+    checkTypeAndDb();
+    const hasPosType = IDENTIFIER_RE.test(rest[0]);
+    const posType = hasPosType ? rest[0] : void 0;
+    const posIds = hasPosType ? rest.slice(1) : rest;
+    if (posType !== void 0 && type !== void 0)
+      throw new CliInputError("Тип задан и аргументом, и в --type.");
+    validateIds(posIds);
+    return {
+      ids: posIds,
+      ...optional("type", posType ?? type),
+      ...optional("dbName", dbName)
+    };
+  }
+  return objectTarget(args);
+}
 async function objectCommand(args, io, options) {
   const action = args.positionals[1];
   if (action === "create") {
@@ -2803,57 +2951,13 @@ async function objectCommand(args, io, options) {
         type,
         data,
         ...optional("formUrl", stringOption(args, "form-url")),
-        ...optional("dbName", stringOption(args, "db-name"))
+        ...optional("dbName", stringOption(args, "db-name")),
+        ...args.options.preview ? { preview: true } : {}
       }
     };
   }
   if (action === "get") {
-    const ids = listOption(args, "ids");
-    const rest = args.positionals.slice(2);
-    const id = stringOption(args, "id");
-    const url = stringOption(args, "url");
-    const type = stringOption(args, "type");
-    const dbName = stringOption(args, "db-name");
-    const checkTypeAndDb = () => {
-      for (const value of [type, dbName])
-        if (value !== void 0 && !value.trim())
-          throw new CliInputError("База и тип объекта должны быть непустыми строками.");
-    };
-    const validateIds = (list) => {
-      if (list.length === 0) throw new CliInputError("Нужен хотя бы один ID объекта.");
-      if (list.length > 100)
-        throw new CliInputError("За один вызов можно запросить не больше 100 объектов.");
-      for (const given of list)
-        assertObjectId(
-          given,
-          "Объект задают [ТИП] ID [ID …], --id ID, --ids ID,ID или --url АДРЕС."
-        );
-    };
-    let target2;
-    if (ids !== void 0) {
-      if (rest.length > 0 || id !== void 0 || url !== void 0)
-        throw new CliInputError("--ids задаётся без [ТИП] ID, --id и --url.");
-      checkTypeAndDb();
-      validateIds(ids);
-      target2 = { ids, ...optional("type", type), ...optional("dbName", dbName) };
-    } else if (rest.length >= 2 && !(rest.length === 2 && IDENTIFIER_RE.test(rest[0]))) {
-      if (id !== void 0 || url !== void 0)
-        throw new CliInputError("Объект задан и аргументом, и через --id или --url.");
-      checkTypeAndDb();
-      const hasPosType = IDENTIFIER_RE.test(rest[0]);
-      const posType = hasPosType ? rest[0] : void 0;
-      const posIds = hasPosType ? rest.slice(1) : rest;
-      if (posType !== void 0 && type !== void 0)
-        throw new CliInputError("Тип задан и аргументом, и в --type.");
-      validateIds(posIds);
-      target2 = {
-        ids: posIds,
-        ...optional("type", posType ?? type),
-        ...optional("dbName", dbName)
-      };
-    } else {
-      target2 = objectTarget(args);
-    }
+    const target2 = objectTargetOrMany(args);
     return {
       operationId: "objects.get",
       args: { ...target2, ...optional("fields", listOption(args, "fields")) }
@@ -2862,18 +2966,34 @@ async function objectCommand(args, io, options) {
   if (action === "patch") {
     const target2 = objectTarget(args);
     const flagOps = parsePatchFlags(orderedOptions(args, ["set", "set-json", "remove"]));
+    const setFileFlags = repeatedOption(args, "set-file");
+    const flagPatchFiles = setFileFlags.length > 0 ? parseSetFileFlags(setFileFlags) : void 0;
     const hasInput = hasInputSource(args);
     const resave = args.options.resave === true;
-    if (!hasInput && flagOps.length === 0 && !resave)
+    if (!hasInput && flagOps.length === 0 && !flagPatchFiles && !resave)
       throw new CliInputError(
-        "Для команды нужен JSON через --input-file, --stdin или --args, либо флаги --set, --set-json или --remove."
+        "Для команды нужен JSON через --input-file, --stdin или --args, либо флаги --set, --set-json, --set-file или --remove."
       );
     const base = hasInput ? await inputJson(args, io) : void 0;
+    const merged = mergePatchInput(base, flagOps, resave);
+    let patchFiles = merged.patchFiles;
+    if (flagPatchFiles !== void 0) {
+      if (patchFiles !== void 0) {
+        const dup = Object.keys(flagPatchFiles).find((key) => Object.hasOwn(patchFiles, key));
+        if (dup !== void 0)
+          throw new CliInputError(`Путь «${dup}» задан и в patchFiles ввода, и в --set-file.`);
+        patchFiles = Object.fromEntries([
+          ...Object.entries(patchFiles),
+          ...Object.entries(flagPatchFiles)
+        ]);
+      } else patchFiles = flagPatchFiles;
+    }
     return {
       operationId: "objects.patch",
       args: {
         ...target2,
-        ...mergePatchInput(base, flagOps, resave),
+        ...merged,
+        ...patchFiles === void 0 ? {} : { patchFiles },
         ...optional("expectedFingerprint", stringOption(args, "expected-fingerprint")),
         ...args.options.preview ? { preview: true } : {},
         ...resave ? { resave: true } : {}
@@ -2881,7 +3001,7 @@ async function objectCommand(args, io, options) {
     };
   }
   if (action === "edit") throw new CliInputError("object edit выполняется интерактивно через CLI.");
-  const target = objectTarget(args);
+  const target = objectTargetOrMany(args);
   const permanent = args.options.permanent === true;
   const interactive = options?.interactive === true;
   if (!permanent && !interactive)
@@ -3270,7 +3390,7 @@ function agentCommand(args) {
     const roleUID = stringOption(args, "role");
     if (roleUID !== void 0 && !AGENT_ROLE_UID_RE.test(roleUID)) {
       throw new CliInputError(
-        "--role должен быть непустым идентификатором роли сервера без пробелов (до 128 знаков)."
+        "--role должен быть идентификатором роли сервера без пробелов и управляющих символов (до 128 знаков; пустое значение --role= допустимо на одиночном сервере)."
       );
     }
     return {
@@ -4823,6 +4943,12 @@ function flattenManyObjects(items) {
   });
   return { headers, rows: rows2 };
 }
+var DELETE_BATCH_HEADERS = ["id", "status", "verification", "catalog", "error"];
+function deleteBatchRow(item) {
+  const r = isRecord(item) ? item : {};
+  const err = isRecord(r.error) ? `${String(r.error.code ?? "")}: ${String(r.error.message ?? "")}` : "";
+  return [r.id ?? "", err ? "failed" : "deleted", r.verification ?? "", r.catalog ?? "", err];
+}
 function extractTable(operationId, data, requestedFields) {
   if (operationId === "runtime.query" && isRecord(data) && Array.isArray(data.items)) {
     const ordered = requestedFields?.length ? [...new Set(requestedFields)] : collectObjectKeys(data.items);
@@ -4972,6 +5098,19 @@ function extractTable(operationId, data, requestedFields) {
   if (operationId === "objects.get" && isRecord(data) && Array.isArray(data.items)) {
     return flattenManyObjects(data.items);
   }
+  if (operationId === "objects.delete" && isRecord(data) && Array.isArray(data.items)) {
+    return { headers: DELETE_BATCH_HEADERS, rows: data.items.map(deleteBatchRow) };
+  }
+  if (operationId === "execute.script" && isRecord(data) && "result" in data && !Array.isArray(data.result)) {
+    if (isRecord(data.result)) {
+      const keys = Object.keys(data.result);
+      return keys.length ? {
+        headers: keys,
+        rows: [keys.map((key) => data.result[key])]
+      } : { headers: [], rows: [] };
+    }
+    return { headers: ["value"], rows: [[data.result]] };
+  }
   if (operationId === "execute.script" && isRecord(data) && Array.isArray(data.result)) {
     if (data.result.length === 0) return { headers: [], rows: [] };
     const keys = collectObjectKeys(data.result);
@@ -5088,6 +5227,8 @@ function tabularStreamSpec(operationId, requestedFields) {
       return { kind: "dynamic" };
     case "objects.get":
       return { kind: "dynamic", objectDataMode: true };
+    case "objects.delete":
+      return { kind: "fixed", headers: DELETE_BATCH_HEADERS, mapRow: deleteBatchRow };
     case "schema.types":
       return {
         kind: "fixed",
@@ -5251,6 +5392,7 @@ function extractListItems(operationId, data) {
     case "api.list":
       return Array.isArray(data.topics) ? data.topics : Array.isArray(data.operations) ? data.operations : void 0;
     case "objects.get":
+    case "objects.delete":
     case "results.read":
       return Array.isArray(data.items) ? data.items : void 0;
     case "execute.script":
@@ -5372,11 +5514,21 @@ function renderRaw(result, requestedFields, quiet = false) {
     return { kind: "text", text: `${data.version}
 ` };
   }
+  if (op === "cli.sdk.path" && isRecord(data) && typeof data.path === "string") {
+    return { kind: "text", text: `${data.path}
+` };
+  }
   if (op === "objects.create" && isRecord(data) && typeof data.id === "string") {
     return { kind: "text", text: `${data.id}
 ` };
   }
   if (op === "objects.delete" && isRecord(data)) {
+    if (Array.isArray(data.items)) {
+      return rawLines(
+        data.items.filter((item) => isRecord(item) && !isRecord(item.error)),
+        (r) => String(r.id ?? "")
+      );
+    }
     return { kind: "text", text: `${typeof data.id === "string" ? data.id : "deleted"}
 ` };
   }
@@ -5438,6 +5590,12 @@ function renderRaw(result, requestedFields, quiet = false) {
   if (op === "api.list" && isRecord(data)) {
     if (Array.isArray(data.topics)) return rawLines(data.topics, (r) => String(r.topic ?? ""));
     if (Array.isArray(data.operations)) return rawLines(data.operations, (r) => String(r.id ?? ""));
+  }
+  if (op === "execute.script" && isRecord(data) && "result" in data && !Array.isArray(data.result)) {
+    if (typeof data.result === "string") return { kind: "text", text: data.result };
+    const text = data.result === null || typeof data.result === "number" || typeof data.result === "boolean" ? String(data.result) : compactJson(data.result);
+    return { kind: "text", text: `${text}
+` };
   }
   if (op === "execute.script" && isRecord(data) && Array.isArray(data.result)) {
     const table = extractTable(op, data);
@@ -5751,6 +5909,13 @@ function renderHuman(result, options) {
 `
     };
   }
+  if (op === "cli.sdk.path" && isRecord(data)) {
+    const entries = [["Путь", String(data.path ?? "")]];
+    if (typeof data.url === "string") entries.push(["URL", data.url]);
+    if (typeof data.version === "string") entries.push(["Версия", data.version]);
+    return { text: `${renderCard(entries, styler)}
+` };
+  }
   if (op === "runtime.query" && isRecord(data) && Array.isArray(data.items)) {
     const parts = [];
     const table = extractTable(op, data, options.requestedFields);
@@ -5918,6 +6083,24 @@ function renderHuman(result, options) {
     }
     return { text: renderObjectSingle(data, styler) };
   }
+  if (op === "objects.create" && isRecord(data) && data.preview === true) {
+    const entries = [["Тип", String(data.type ?? "")]];
+    if (typeof data.formUrl === "string") entries.push(["Форма", data.formUrl]);
+    if (typeof data.dbName === "string") entries.push(["База", data.dbName]);
+    const parts = [
+      styler.bold(styler.yellow("Предпросмотр создания (без записи):")),
+      renderCard(entries, styler)
+    ];
+    if (Array.isArray(data.serverFilled) && data.serverFilled.length > 0)
+      parts.push(
+        "",
+        styler.yellow(
+          `Предупреждение: сервер заполняет эти поля сам при сохранении: ${data.serverFilled.join(", ")}.`
+        )
+      );
+    return { text: `${parts.join("\n")}
+` };
+  }
   if (op === "objects.create" && isRecord(data)) {
     const entries = [
       ["ID", styler.bold(String(data.id ?? ""))],
@@ -5934,6 +6117,36 @@ ${renderCard(entries, styler)}
   }
   if (op === "objects.patch" && isRecord(data)) {
     return { text: renderObjectPatch(data, styler) };
+  }
+  if (op === "objects.delete" && isRecord(data) && Array.isArray(data.items)) {
+    const parts = [];
+    if (data.items.length > 0) {
+      const rows2 = data.items.map((item) => {
+        const r = isRecord(item) ? item : {};
+        const err = isRecord(r.error) ? r.error : void 0;
+        if (err)
+          return [
+            String(r.id ?? ""),
+            styler.red("✗ ошибка"),
+            `[${String(err.code ?? "ERROR")}] ${String(err.message ?? "")}`
+          ];
+        const v = r.verification === "catalog" && typeof r.catalog === "string" ? `каталог ${r.catalog}` : r.verification === "server" ? "ответ сервера" : "";
+        return [String(r.id ?? ""), styler.green("✓ удалён"), v];
+      });
+      parts.push(
+        renderTable(
+          [{ header: "ID" }, { header: "Состояние" }, { header: "Детали" }],
+          rows2,
+          tableOpts
+        )
+      );
+    }
+    const failed = Number(data.failed ?? 0);
+    const footer = `Удалено ${Number(data.deleted ?? 0)} из ${Number(data.total ?? data.items.length)}${failed ? `, с ошибкой: ${failed}` : ""}`;
+    parts.push(failed ? styler.yellow(footer) : styler.green(footer));
+    if (typeof data.hint === "string" && data.hint) parts.push(styler.dim(data.hint));
+    return { text: `${parts.join("\n")}
+` };
   }
   if (op === "objects.delete" && isRecord(data)) {
     const verification = data.verification === "catalog" && typeof data.catalog === "string" ? `каталог ${data.catalog}` : data.verification === "server" ? "ответ сервера" : String(data.verification ?? "");
@@ -6624,6 +6837,13 @@ ${renderCard(entries, styler)}
     return { text: `${parts.join("\n")}
 ` };
   }
+  if (op === "execute.script" && isRecord(data) && "result" in data && !Array.isArray(data.result)) {
+    const parts = [renderStructured(data.result, styler)];
+    if (typeof data.executionId === "string" && data.executionId)
+      parts.push(styler.dim(data.executionId));
+    return { text: `${parts.join("\n")}
+` };
+  }
   if (op === "execute.script" && isRecord(data) && Array.isArray(data.result)) {
     const parts = [];
     const table = extractTable(op, data);
@@ -6636,6 +6856,9 @@ ${renderCard(entries, styler)}
     }
     if (isRecord(data.data) && Object.keys(data.data).length > 0) {
       parts.push("", styler.dim("Дополнительно:"), renderStructured(data.data, styler, 2));
+    }
+    if (Array.isArray(data.notes) && data.notes.length > 0) {
+      for (const note of data.notes) parts.push(styler.dim(String(note)));
     }
     const execId = typeof data.executionId === "string" ? ` · ${data.executionId}` : "";
     parts.push(styler.dim(`Строк: ${data.result.length}${execId}`));
@@ -6691,6 +6914,13 @@ function formatHumanError(result, styler) {
       (key) => typeof err.details?.[key] === "string" ? `${key}=${err.details[key]}` : void 0
     ).filter(Boolean);
     if (refs.length) lines.push(styler.dim(`Ссылки для проверки: ${refs.join(", ")}`));
+  }
+  if (Array.isArray(err.details?.deletedIds) && err.details.deletedIds.length > 0) {
+    const ids = err.details.deletedIds.map(String);
+    lines.push(styler.yellow(`Удалено до сбоя (${ids.length}): ${ids.join(", ")}`));
+    if (typeof err.details.failedId === "string") {
+      lines.push(styler.dim(`Сбой на объекте: ${err.details.failedId}`));
+    }
   }
   if (isRecord(result.data) && result.data.receiptOnly === true) {
     const receipt = result.data;
@@ -6809,6 +7039,7 @@ var TABULAR_OPERATIONS = /* @__PURE__ */ new Set([
 ]);
 var CLI_FORMAT_LABELS = {
   "cli.version": "wtctl version",
+  "cli.sdk.path": "wtctl sdk path",
   "cli.config.init": "wtctl config init",
   "cli.config.set": "wtctl config set",
   "cli.config.use": "wtctl config use",
@@ -6829,7 +7060,7 @@ function assertFormatSupported(operationId, format, args, commandLabel) {
     );
   }
   if (format !== "csv" && format !== "tsv") return;
-  const supported = TABULAR_OPERATIONS.has(operationId) || operationId === "objects.get" && args?.ids !== void 0;
+  const supported = TABULAR_OPERATIONS.has(operationId) || (operationId === "objects.get" || operationId === "objects.delete") && args?.ids !== void 0;
   if (!supported) {
     const label = commandLabel ?? CLI_FORMAT_LABELS[operationId] ?? operationId;
     throw new CliInputError(
@@ -7090,6 +7321,7 @@ var OPERATION_LIST_KEYS = {
   "runtime.query": "items",
   "files.list": "items",
   "objects.get": "items",
+  "objects.delete": "items",
   "results.read": "items",
   "schema.types": "types",
   "schema.get": "fields",
@@ -7101,6 +7333,7 @@ var OPERATION_LIST_KEYS = {
   "runtime.check": "checks",
   "runtime.batch": "results",
   "execute.script": "result",
+  "agents.status": "runs",
   "web.spxml.getBackgroundTasksByName": "Task"
 };
 var STREAM_CSV_FLUSH_CHARS = 64 * 1024;
@@ -7604,7 +7837,23 @@ async function confirmDestructiveAction(operationId, args, config, runtime, io, 
   const connectionLine = `${styler.bold(safeConnName)} (${safeBaseUrl})`;
   let question;
   const entries = [["Подключение", connectionLine]];
-  if (operationId === "objects.delete") {
+  if (operationId === "objects.delete" && Array.isArray(args.ids)) {
+    await progress.stop();
+    const ids = args.ids.filter((item) => typeof item === "string");
+    const n = ids.length;
+    const noun = n % 10 === 1 && n % 100 !== 11 ? "объект" : n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 12 || n % 100 > 14) ? "объекта" : "объектов";
+    entries.push(["Объектов", styler.bold(String(n))]);
+    if (typeof args.type === "string") entries.push(["Тип", sanitizeTerminalText(args.type)]);
+    if (typeof args.dbName === "string") entries.push(["База", sanitizeTerminalText(args.dbName)]);
+    if (typeof args.catalog === "string")
+      entries.push(["Каталог", sanitizeTerminalText(args.catalog)]);
+    if (n)
+      entries.push([
+        "ID",
+        `${ids.slice(0, 5).map(sanitizeTerminalText).join(", ")}${n > 5 ? `, … (+${n - 5})` : ""}`
+      ]);
+    question = `Удалить ${n} ${noun} без возможности восстановления? [y/N] `;
+  } else if (operationId === "objects.delete") {
     progress.update("Проверка объекта…");
     const getArgs = {};
     if (typeof args.id === "string") getArgs.id = args.id;
@@ -9600,8 +9849,42 @@ async function runEditCommand(plan, args, config, io, runtime, outputMode, progr
   );
 }
 
-// src/cli/node-io.ts
+// src/cli/local-install.ts
+import { existsSync, realpathSync as realpathSync2 } from "node:fs";
+import { dirname as dirname3, join as join3 } from "node:path";
 import process4 from "node:process";
+import { fileURLToPath, pathToFileURL } from "node:url";
+function localInstall() {
+  const started = process4.argv[1];
+  if (!started) return void 0;
+  let script;
+  try {
+    script = realpathSync2(started);
+  } catch {
+    return void 0;
+  }
+  const candidates = [
+    join3(dirname3(script), "..", "index.js"),
+    ...script.endsWith(".ts") ? [join3(dirname3(script), "..", "..", "dist", "index.js")] : []
+  ];
+  const sdkPath = candidates.find(existsSync);
+  return {
+    node: process4.execPath,
+    script,
+    ...sdkPath !== void 0 ? { sdk: pathToFileURL(sdkPath).href } : {}
+  };
+}
+function resolveSdkLocation(local) {
+  if (!local?.sdk) return void 0;
+  try {
+    return { path: fileURLToPath(local.sdk), url: local.sdk };
+  } catch {
+    return void 0;
+  }
+}
+
+// src/cli/node-io.ts
+import process5 from "node:process";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { createReadStream as createReadStream2, statSync } from "node:fs";
@@ -9616,7 +9899,7 @@ import {
   unlink as unlink2
 } from "node:fs/promises";
 import { createInterface } from "node:readline/promises";
-import { basename as basename3, dirname as dirname3, extname, join as join3, resolve as resolve4 } from "node:path";
+import { basename as basename3, dirname as dirname4, extname, join as join4, resolve as resolve4 } from "node:path";
 async function readBoundedBytes(stream, maximumBytes = Infinity) {
   const parts = [];
   let bytes = 0;
@@ -9629,7 +9912,7 @@ async function readBoundedBytes(stream, maximumBytes = Infinity) {
     }
     return Buffer.concat(parts, bytes);
   } finally {
-    if (stream !== process4.stdin) stream.destroy();
+    if (stream !== process5.stdin) stream.destroy();
   }
 }
 async function readBounded(stream, maximumBytes) {
@@ -9650,11 +9933,11 @@ function writeStream(stream, chunk) {
   });
 }
 async function writeAtomicOutput(path, text) {
-  await mkdir2(dirname3(resolve4(path)), { recursive: true });
+  await mkdir2(dirname4(resolve4(path)), { recursive: true });
   await saveLocalFile(path, true, (file) => file.writeFile(text, "utf8"));
 }
 async function writeAtomicBinaryOutput(path, bytes) {
-  await mkdir2(dirname3(resolve4(path)), { recursive: true });
+  await mkdir2(dirname4(resolve4(path)), { recursive: true });
   await saveLocalFile(path, true, (file) => file.writeFile(bytes));
 }
 function abortableSleep(ms, signal) {
@@ -9691,7 +9974,7 @@ async function openAtomicTextWriter(path) {
       "К пути нужно добавить имя файла."
     );
   }
-  await mkdir2(dirname3(target), { recursive: true });
+  await mkdir2(dirname4(target), { recursive: true });
   const temporary = `${target}.${randomUUID()}.tmp`;
   let handle = await open(temporary, "wx", 384);
   let closed = false;
@@ -9736,9 +10019,9 @@ async function resolveAncestor(path) {
   for (; ; ) {
     try {
       const real = await realpath(current);
-      return tail.length ? join3(real, ...tail.reverse()) : real;
+      return tail.length ? join4(real, ...tail.reverse()) : real;
     } catch {
-      const parent = dirname3(current);
+      const parent = dirname4(current);
       if (parent === current) return path;
       tail.push(basename3(current));
       current = parent;
@@ -9756,7 +10039,7 @@ async function resolveConfigPath(path) {
     try {
       const info = await lstat(current);
       if (info.isSymbolicLink()) {
-        current = resolve4(await resolveAncestor(dirname3(current)), await readlink(current));
+        current = resolve4(await resolveAncestor(dirname4(current)), await readlink(current));
         continue;
       }
     } catch (error) {
@@ -9770,7 +10053,7 @@ async function resolveConfigPath(path) {
 }
 async function writeConfigIfUnchanged(path, expectedText, text) {
   const target = await resolveConfigPath(path);
-  await mkdir2(dirname3(target), { recursive: true });
+  await mkdir2(dirname4(target), { recursive: true });
   const lockPath = `${target}.lock`;
   let lock;
   try {
@@ -9826,18 +10109,18 @@ async function writeConfigIfUnchanged(path, expectedText, text) {
   }
 }
 async function promptLine(question, secret = false) {
-  const lines = createInterface({ input: process4.stdin, output: process4.stderr, terminal: true });
+  const lines = createInterface({ input: process5.stdin, output: process5.stderr, terminal: true });
   if (secret) {
     const quiet = lines;
     quiet._writeToOutput = (text) => {
-      if (text.includes(question)) process4.stderr.write(question);
+      if (text.includes(question)) process5.stderr.write(question);
     };
   }
   try {
     return await lines.question(question);
   } finally {
     lines.close();
-    if (secret) process4.stderr.write("\n");
+    if (secret) process5.stderr.write("\n");
   }
 }
 function parseConfirmAnswer(answer) {
@@ -9879,23 +10162,23 @@ async function confirmOnStream(question, input, output, terminal = true, signal)
 async function confirmLine(question) {
   const ac = new AbortController();
   const onSignal = () => ac.abort();
-  process4.once("SIGINT", onSignal);
-  process4.once("SIGTERM", onSignal);
+  process5.once("SIGINT", onSignal);
+  process5.once("SIGTERM", onSignal);
   try {
-    return await confirmOnStream(question, process4.stdin, process4.stderr, true, ac.signal);
+    return await confirmOnStream(question, process5.stdin, process5.stderr, true, ac.signal);
   } finally {
-    process4.off("SIGINT", onSignal);
-    process4.off("SIGTERM", onSignal);
+    process5.off("SIGINT", onSignal);
+    process5.off("SIGTERM", onSignal);
   }
 }
 var EDITOR_HINT = "Указать редактор через --editor, переменную окружения WTCTL_EDITOR, VISUAL или EDITOR.";
-function resolveEditorCommand(explicit, env = process4.env, platform = process4.platform) {
+function resolveEditorCommand(explicit, env = process5.env, platform = process5.platform) {
   for (const candidate of [explicit, env.WTCTL_EDITOR, env.VISUAL, env.EDITOR]) {
     if (candidate !== void 0 && candidate.trim() !== "") return candidate.trim();
   }
   return platform === "win32" ? "notepad" : "vi";
 }
-function parseEditorCommand(command, platform = process4.platform) {
+function parseEditorCommand(command, platform = process5.platform) {
   const tokens = [];
   let current = "";
   let hasToken = false;
@@ -10026,7 +10309,7 @@ function isRegularFile(path) {
     return false;
   }
 }
-function resolveWindowsExecutable(bin, env = process4.env) {
+function resolveWindowsExecutable(bin, env = process5.env) {
   const rawExts = (env.PATHEXT ?? ".COM;.EXE;.BAT;.CMD").split(";").map((ext) => ext.trim()).filter((ext) => ext.startsWith("."));
   const exts = rawExts.length > 0 ? rawExts : [".COM", ".EXE", ".BAT", ".CMD"];
   const hasExt = extname(bin) !== "";
@@ -10046,7 +10329,7 @@ function resolveWindowsExecutable(bin, env = process4.env) {
   for (const rawDir of pathVar.split(";")) {
     const dir = rawDir.trim().replace(/^"(.*)"$/, "$1");
     if (!dir) continue;
-    const found = checkIn(join3(dir, bin));
+    const found = checkIn(join4(dir, bin));
     if (found) return found;
   }
   return bin;
@@ -10075,10 +10358,10 @@ async function launchEditor(command, filePath, options) {
   let spawnExe = bin;
   let spawnArgs = fullArgs;
   let windowsVerbatimArguments = false;
-  if (process4.platform === "win32") {
+  if (process5.platform === "win32") {
     const resolvedBin = resolveWindowsExecutable(bin);
     if (/\.(?:cmd|bat)$/i.test(resolvedBin)) {
-      spawnExe = process4.env.ComSpec || "cmd.exe";
+      spawnExe = process5.env.ComSpec || "cmd.exe";
       const cmdLine = [escapeCmdExe(resolvedBin), ...fullArgs.map(quoteForCmdArg)].join(" ");
       spawnArgs = ["/d", "/s", "/c", cmdLine];
       windowsVerbatimArguments = true;
@@ -10088,7 +10371,7 @@ async function launchEditor(command, filePath, options) {
   }
   return await new Promise((resolveCode, reject) => {
     const child = spawn(spawnExe, spawnArgs, {
-      stdio: options?.redirectStdoutToStderr ? ["inherit", process4.stderr, "inherit"] : "inherit",
+      stdio: options?.redirectStdoutToStderr ? ["inherit", process5.stderr, "inherit"] : "inherit",
       shell: false,
       ...windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}
     });
@@ -10112,9 +10395,9 @@ async function launchEditor(command, filePath, options) {
   });
 }
 function terminalColumns() {
-  if (typeof process4.stdout.columns === "number" && process4.stdout.columns > 0)
-    return process4.stdout.columns;
-  const raw = process4.env.COLUMNS;
+  if (typeof process5.stdout.columns === "number" && process5.stdout.columns > 0)
+    return process5.stdout.columns;
+  const raw = process5.env.COLUMNS;
   if (raw !== void 0 && /^\d+$/.test(raw)) {
     const parsed = Number(raw);
     if (parsed > 0) return parsed;
@@ -10122,11 +10405,11 @@ function terminalColumns() {
   return void 0;
 }
 function nodeIo() {
-  const stdoutIsTTY = process4.stdout.isTTY === true;
-  const stderrIsTTY = process4.stderr.isTTY === true;
+  const stdoutIsTTY = process5.stdout.isTTY === true;
+  const stderrIsTTY = process5.stderr.isTTY === true;
   const columns = terminalColumns();
   return {
-    ...process4.stdin.isTTY && stderrIsTTY ? { prompt: promptLine, confirm: confirmLine } : {},
+    ...process5.stdin.isTTY && stderrIsTTY ? { prompt: promptLine, confirm: confirmLine } : {},
     pretty: stdoutIsTTY,
     stdoutIsTTY,
     stderrIsTTY,
@@ -10134,36 +10417,36 @@ function nodeIo() {
     sleep: abortableSleep,
     onInterrupt: (handler) => {
       const onSignal = () => handler();
-      process4.on("SIGINT", onSignal);
-      process4.on("SIGTERM", onSignal);
+      process5.on("SIGINT", onSignal);
+      process5.on("SIGTERM", onSignal);
       return () => {
-        process4.off("SIGINT", onSignal);
-        process4.off("SIGTERM", onSignal);
+        process5.off("SIGINT", onSignal);
+        process5.off("SIGTERM", onSignal);
       };
     },
-    writeOut: (text) => writeStream(process4.stdout, text),
-    writeBinaryOut: (bytes) => writeStream(process4.stdout, bytes),
-    writeError: (text) => writeStream(process4.stderr, text),
+    writeOut: (text) => writeStream(process5.stdout, text),
+    writeBinaryOut: (bytes) => writeStream(process5.stdout, bytes),
+    writeError: (text) => writeStream(process5.stderr, text),
     readFile: (path, maximumBytes) => readBounded(createReadStream2(path), maximumBytes),
     readBinaryFile: (path) => readBoundedBytes(createReadStream2(path)),
     readBinaryStdin: () => {
-      if (process4.stdin.isTTY) throw new CliInputError("--stdin ожидает перенаправленный ввод.");
-      return readBoundedBytes(process4.stdin);
+      if (process5.stdin.isTTY) throw new CliInputError("--stdin ожидает перенаправленный ввод.");
+      return readBoundedBytes(process5.stdin);
     },
     readStdin: (maximumBytes) => {
-      if (process4.stdin.isTTY)
+      if (process5.stdin.isTTY)
         throw new CliInputError(
           "--stdin ожидает перенаправленный ввод.",
           "Нужно передать файл через --input-file или перенаправить текст в stdin."
         );
-      return readBounded(process4.stdin, maximumBytes);
+      return readBounded(process5.stdin, maximumBytes);
     },
     writeFile: writeAtomicOutput,
     writeBinaryFile: writeAtomicBinaryOutput,
     openTextWriter: openAtomicTextWriter,
     writeFileIfUnchanged: writeConfigIfUnchanged,
     launchEditor,
-    forceExit: (code) => process4.exit(code)
+    forceExit: (code) => process5.exit(code)
   };
 }
 
@@ -10175,9 +10458,6 @@ var MAX_TAIL_EXPAND_BYTES = 4 * 1024 * 1024;
 var MAX_TAIL_EXPAND_ATTEMPTS = 8;
 var DEFAULT_FOLLOW_WINDOW_BYTES = 512 * 1024;
 var CLOSE_GRACE_MS = 250;
-function isLogTypeName(value) {
-  return value.length > 0 && !/[./\\:]/.test(value);
-}
 function isRecord5(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
@@ -10374,29 +10654,19 @@ function planLogExecution(args, invocation, outputMode, io) {
   assertFormatSupported(invocation.operationId, outputMode.format, invocation.args);
   return { kind: "single", resolveType };
 }
-async function resolveLogFile(file, runtime, io, outputMode, quiet, progress) {
-  if (!isLogTypeName(file)) return { ok: true, file };
-  const listed = await runtime.call("logs.list", { type: file, limit: 1 });
-  if (!listed.ok) return { ok: false, result: listed };
-  const files = isRecord5(listed.data) && Array.isArray(listed.data.files) ? listed.data.files : [];
-  const latest = files.length > 0 && isRecord5(files[0]) ? files[0].name : void 0;
-  if (typeof latest !== "string" || !latest) {
-    throw new HcmError(
-      "LOG_NOT_FOUND",
-      `Файлы лога типа "${file}" не найдены.`,
-      "Список доступных типов и файлов показывает wtctl logs list."
-    );
+async function reportResolvedLogFile(fileOrResult, io, outputMode, quiet, progress) {
+  if (quiet || outputMode.format !== "human" && outputMode.format !== "table") return;
+  let file;
+  if (typeof fileOrResult === "string") {
+    file = fileOrResult;
+  } else if (fileOrResult.ok && isRecord5(fileOrResult.data)) {
+    file = typeof fileOrResult.data.file === "string" ? fileOrResult.data.file : isRecord5(fileOrResult.data.preview) && typeof fileOrResult.data.preview.file === "string" ? fileOrResult.data.preview.file : void 0;
   }
-  if (!quiet && (outputMode.format === "human" || outputMode.format === "table")) {
-    await progress?.clear();
-    const styler = createStyler(resolveColor(io, "stderr"));
-    try {
-      await io.writeError(`${styler.dim(`Файл лога: ${latest}`)}
+  if (!file) return;
+  await progress?.clear();
+  const styler = createStyler(resolveColor(io, "stderr"));
+  await safeWriteStderr(io, `${styler.dim(`Файл лога: ${file}`)}
 `);
-    } catch {
-    }
-  }
-  return { ok: true, file: latest };
 }
 function initialTailWindowBytes(lines, outputLimitBytes, maxWindowBytes) {
   const safeMax = Math.max(512, Math.floor(outputLimitBytes * 0.55));
@@ -10428,7 +10698,10 @@ async function readTailEvents(runtime, file, lines, explicitTailBytes, outputLim
     const nextWindow = desired >= parsed.sizeBytes ? Math.min(maxWindowBytes, Math.max(desired, parsed.sizeBytes + 4096)) : Math.min(maxWindowBytes, desired);
     if (nextWindow <= currentWindow) break;
     currentWindow = nextWindow;
-    const expanded = await runtime.call("logs.read", { file, tailBytes: currentWindow });
+    const expanded = await runtime.call("logs.read", {
+      file: parsed.resolvedFile,
+      tailBytes: currentWindow
+    });
     if (!expanded.ok) return { ok: false, result: expanded };
     res = expanded;
     parsed = await extractReadPayload(runtime, expanded, file);
@@ -10450,17 +10723,18 @@ async function readTailEvents(runtime, file, lines, explicitTailBytes, outputLim
 }
 async function runLogTail(plan, parsed, io, runtime, outputMode, outputLimitBytes, maxResponseBytes, progress, closeRuntime) {
   const quiet = parsed.options.quiet === true;
-  const resolved = plan.resolveType ? await resolveLogFile(plan.file, runtime, io, outputMode, quiet, progress) : { ok: true, file: plan.file };
-  if (!resolved.ok) return { handled: false, result: resolved.result };
   const read = await readTailEvents(
     runtime,
-    resolved.file,
+    plan.file,
     plan.lines,
     plan.tailBytes,
     outputLimitBytes,
     maxResponseBytes
   );
   if (!read.ok) return { handled: false, result: read.result };
+  if (plan.resolveType && read.file) {
+    await reportResolvedLogFile(read.file, io, outputMode, quiet, progress);
+  }
   const trimmed = read.allEvents.length > read.sliced.length;
   const slicedRawText = read.sliced.length ? `${read.sliced.map((event) => event.text).join("\n")}
 ` : "";
@@ -10624,12 +10898,17 @@ async function runLogStream(plan, parsed, io, runtime, outputMode, outputLimitBy
   const runBody = async () => {
     if (controller.signal.aborted) return 0;
     let file = plan.file;
-    if (plan.resolveType) {
-      const raced = await raceRequest(resolveLogFile(plan.file, runtime, io, outputMode, quiet));
-      if (raced.aborted) return 0;
-      if (!raced.value.ok) return await reportError(raced.value.result);
-      file = raced.value.file;
-    }
+    let announcedFile = !plan.resolveType;
+    const noteResolvedFile = async (resolvedName) => {
+      if (announcedFile || !resolvedName) return;
+      file = resolvedName;
+      announcedFile = true;
+      if (!quiet && (plan.streamFormat === "human" || io.stderrIsTTY === true)) {
+        const styler = createStyler(resolveColor(io, "stderr"));
+        await safeWriteStderr(io, `${styler.dim(`Файл лога: ${resolvedName}`)}
+`);
+      }
+    };
     let cursor = plan.cursor;
     let pendingTailKeys;
     let clipFirstFollowTo;
@@ -10644,6 +10923,7 @@ async function runLogStream(plan, parsed, io, runtime, outputMode, outputLimitBy
       const latest = files.length > 0 && isRecord5(files[0]) ? files[0].name : void 0;
       if (typeof latest !== "string" || !latest || latest === file) return false;
       file = latest;
+      announcedFile = true;
       cursor = void 0;
       pendingTailKeys = void 0;
       idlePolls = 0;
@@ -10708,6 +10988,7 @@ async function runLogStream(plan, parsed, io, runtime, outputMode, outputLimitBy
         reportedUnavailable = await reportBusy(io, plan, quiet, reportedUnavailable);
         waitBeforeFirstPoll = true;
       } else {
+        await noteResolvedFile(tailRes.file);
         const chunk = formatStreamEvents(tailRes.entries, plan.streamFormat, io);
         if (chunk) await io.writeOut(chunk);
         const readCursor = buildLogFollowCursor(
@@ -10750,7 +11031,7 @@ async function runLogStream(plan, parsed, io, runtime, outputMode, outputLimitBy
           reportedUnavailable = await reportBusy(io, plan, quiet, reportedUnavailable);
           continue;
         }
-        if (code === "LOG_NOT_FOUND") {
+        if (code === "LOG_NOT_FOUND" && announcedFile) {
           const switched = await trySwitchToLatestFile();
           if (controller.signal.aborted) return 0;
           if (switched) {
@@ -10775,6 +11056,9 @@ async function runLogStream(plan, parsed, io, runtime, outputMode, outputLimitBy
             "Ответ logs.follow не содержит курсора для продолжения слежения."
           )
         );
+      }
+      if (typeof data.file === "string" && data.file) {
+        await noteResolvedFile(data.file);
       }
       let nextCursor = data.cursor;
       let events = Array.isArray(data.events) ? data.events : [];
@@ -12053,16 +12337,40 @@ async function runCli(argv, io, dependencies) {
       return await emitText(cliHelpText(topic2, subcommand), parsed, io);
     }
     const outputMode = command === "mcp" ? void 0 : resolveOutputMode(parsed, io);
+    const globalOutputLimitBytes = usesLocalOption(parsed, "output-limit-bytes") ? void 0 : integerOption(parsed, "output-limit-bytes", MIN_OUTPUT_LIMIT_BYTES, MAX_OUTPUT_LIMIT_BYTES);
+    const globalTimeoutMs = usesLocalOption(parsed, "timeout-ms") ? void 0 : integerOption(parsed, "timeout-ms", MIN_TIMEOUT_MS, MAX_TIMEOUT_MS);
     if (command === "version") {
       rejectPasswordStdin(parsed, "Ввод пароля не нужен для version.");
       exactPositionals(parsed, 1);
       assertFormatSupported("cli.version", outputMode.format);
+      const sdk = resolveSdkLocation(dependencies.local);
       return await emit(
         frontendResult("cli.version", "unselected", {
           name: "wtctl",
           version: VERSION,
-          node: process.versions.node
+          node: process.versions.node,
+          ...sdk === void 0 ? {} : { sdk }
         }),
+        parsed,
+        io,
+        void 0,
+        outputMode
+      );
+    }
+    if (command === "sdk") {
+      rejectPasswordStdin(parsed, "Ввод пароля не нужен для sdk.");
+      requireCommand(parsed.positionals);
+      exactPositionals(parsed, 2);
+      assertFormatSupported("cli.sdk.path", outputMode.format);
+      const sdk = resolveSdkLocation(dependencies.local);
+      if (!sdk)
+        throw new HcmError(
+          "SDK_NOT_FOUND",
+          "Точка входа SDK (dist/index.js) не найдена рядом с командой.",
+          "Переустановить пакет wtctl или собрать его командой npm run build."
+        );
+      return await emit(
+        frontendResult("cli.sdk.path", "unselected", { ...sdk, version: VERSION }),
         parsed,
         io,
         void 0,
@@ -12178,12 +12486,21 @@ async function runCli(argv, io, dependencies) {
     }
     const selected = parsed;
     const defaultOutputLimitBytes = command !== "mcp" && (io.stdoutIsTTY === true && outputMode !== void 0 && (outputMode.format === "human" || outputMode.format === "table") || logPlan?.kind === "stream") ? TTY_DEFAULT_OUTPUT_LIMIT_BYTES : void 0;
-    const load = () => dependencies.loadConfiguration({
-      ...optional("configPath", stringOption(selected, "config")),
-      ...optional("connection", stringOption(selected, "connection")),
-      ...optional("password", password),
-      ...optional("defaultOutputLimitBytes", defaultOutputLimitBytes)
-    });
+    const load = async () => {
+      const loaded = await dependencies.loadConfiguration({
+        ...optional("configPath", stringOption(selected, "config")),
+        ...optional("connection", stringOption(selected, "connection")),
+        ...optional("password", password),
+        ...optional("defaultOutputLimitBytes", defaultOutputLimitBytes),
+        ...optional("outputLimitBytes", globalOutputLimitBytes),
+        ...optional("timeoutMs", globalTimeoutMs)
+      });
+      return globalOutputLimitBytes === void 0 && globalTimeoutMs === void 0 ? loaded : {
+        ...loaded,
+        ...optional("outputLimitBytes", globalOutputLimitBytes),
+        ...optional("timeoutMs", globalTimeoutMs)
+      };
+    };
     if (command === "mcp") {
       const served = async () => markServedByMcp(await load());
       let name = "unconfigured";
@@ -12291,54 +12608,50 @@ async function runCli(argv, io, dependencies) {
       result = outcome.result;
     } else {
       let callArgs = invocation.args;
-      if (logPlan?.kind === "single" && logPlan.resolveType && typeof callArgs.file === "string") {
-        const resolved = await resolveLogFile(
-          callArgs.file,
+      const confirmTarget = interactiveConfirm && parsed.options.yes !== true ? command === "object" && action === "delete" && parsed.options.permanent !== true ? "objects.delete" : command === "files" && action === "delete" && parsed.options.permanent !== true ? "files.delete" : command === "tasks" && action === "kill" ? "web.spxml.killAsyncMethod" : command === "agent" && action === "cancel" ? "agents.cancel" : void 0 : void 0;
+      if (confirmTarget !== void 0) {
+        const confirmed = await confirmDestructiveAction(
+          confirmTarget,
+          callArgs,
+          config,
           runtime,
+          io,
+          progress
+        );
+        if (!confirmed) {
+          await closeRuntimeOnce();
+          return 1;
+        }
+        if (confirmTarget === "objects.delete") {
+          callArgs = { ...callArgs, permanent: true };
+        }
+        progress.start(
+          confirmTarget === "web.spxml.killAsyncMethod" ? "Остановка задачи…" : confirmTarget === "agents.cancel" ? "Остановка агента…" : "Удаление…"
+        );
+      }
+      result = command === "exec" && parsed.options["json-result"] === true ? await executeScriptJson(
+        (id, args) => runtime.call(id, args),
+        callArgs.code,
+        callArgs.params,
+        { connection: config.name }
+      ) : await runtime.call(invocation.operationId, callArgs);
+      if (logPlan?.kind === "single" && logPlan.resolveType) {
+        await reportResolvedLogFile(
+          result,
           io,
           outputMode,
           parsed.options.quiet === true,
           progress
         );
-        if (!resolved.ok) {
-          result = resolved.result;
-          callArgs = {};
-        } else {
-          callArgs = { ...callArgs, file: resolved.file };
-          result = await runtime.call(invocation.operationId, callArgs);
-        }
-      } else {
-        const confirmTarget = interactiveConfirm && parsed.options.yes !== true ? command === "object" && action === "delete" && parsed.options.permanent !== true ? "objects.delete" : command === "files" && action === "delete" && parsed.options.permanent !== true ? "files.delete" : command === "tasks" && action === "kill" ? "web.spxml.killAsyncMethod" : command === "agent" && action === "cancel" ? "agents.cancel" : void 0 : void 0;
-        if (confirmTarget !== void 0) {
-          const confirmed = await confirmDestructiveAction(
-            confirmTarget,
-            callArgs,
-            config,
-            runtime,
-            io,
-            progress
-          );
-          if (!confirmed) {
-            await closeRuntimeOnce();
-            return 1;
-          }
-          if (confirmTarget === "objects.delete") {
-            callArgs = { ...callArgs, permanent: true };
-          }
-          progress.start(
-            confirmTarget === "web.spxml.killAsyncMethod" ? "Остановка задачи…" : confirmTarget === "agents.cancel" ? "Остановка агента…" : "Удаление…"
-          );
-        }
-        result = await runtime.call(invocation.operationId, callArgs);
-        if (command === "agent" && action === "run" && parsed.options.logs === true && result.ok) {
-          result = await attachAgentRunLogs(
-            result,
-            runtime,
-            config,
-            progress,
-            stringOption(parsed, "output") !== void 0
-          );
-        }
+      }
+      if (command === "agent" && action === "run" && parsed.options.logs === true && result.ok) {
+        result = await attachAgentRunLogs(
+          result,
+          runtime,
+          config,
+          progress,
+          stringOption(parsed, "output") !== void 0
+        );
       }
     }
     await progress.stop();
@@ -12395,41 +12708,25 @@ async function runCli(argv, io, dependencies) {
   }
 }
 
-// src/cli/local-install.ts
-import { existsSync, realpathSync as realpathSync2 } from "node:fs";
-import { dirname as dirname4, join as join4 } from "node:path";
-import process5 from "node:process";
-import { pathToFileURL } from "node:url";
-function localInstall() {
-  const started = process5.argv[1];
-  if (!started) return void 0;
-  let script;
-  try {
-    script = realpathSync2(started);
-  } catch {
-    return void 0;
-  }
-  const sdk = join4(dirname4(script), "..", "index.js");
-  return {
-    node: process5.execPath,
-    script,
-    ...existsSync(sdk) ? { sdk: pathToFileURL(sdk).href } : {}
-  };
-}
-
 // src/cli/bin.ts
 process6.stdout.on("error", () => {
 });
 process6.stderr.on("error", () => {
 });
 process6.exitCode = await runCli(process6.argv.slice(2), nodeIo(), {
-  loadConfiguration: ({ defaultOutputLimitBytes, ...options }) => loadConfigWithDefaults(
-    options,
-    defaultOutputLimitBytes === void 0 ? void 0 : { outputLimitBytes: defaultOutputLimitBytes }
-  ),
+  loadConfiguration: ({ defaultOutputLimitBytes, outputLimitBytes, timeoutMs, ...options }) => {
+    const settings = {
+      ...outputLimitBytes === void 0 ? {} : { outputLimitBytes },
+      ...timeoutMs === void 0 ? {} : { timeoutMs }
+    };
+    return loadConfigWithDefaults(
+      Object.keys(settings).length > 0 ? { ...options, settings } : options,
+      defaultOutputLimitBytes === void 0 ? void 0 : { outputLimitBytes: defaultOutputLimitBytes }
+    );
+  },
   createRuntime: (config) => new HcmRuntime(config),
   runMcp: async (runtime, connectionName, streams, local) => {
-    const { runMcpStdio } = await import("../chunks/stdio-P3VNLJSL.js");
+    const { runMcpStdio } = await import("../chunks/stdio-HHP2DXUG.js");
     await runMcpStdio(runtime, connectionName, (text) => streams.writeError(text), local);
   },
   local: localInstall()

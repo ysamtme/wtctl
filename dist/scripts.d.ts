@@ -19,6 +19,15 @@ export interface ScriptData<T = unknown> {
     readonly columns?: readonly unknown[];
     /** Дополнительные данные коллекции, если сервер их вернул. */
     readonly data?: Readonly<Record<string, unknown>>;
+    /** Пояснения к результату (например, при потере значений String() или Date). */
+    readonly notes?: readonly string[];
+    /** Имя несохранённой коллекции, несшей код; оно попадает в строки лога сервера. */
+    readonly executionId: string;
+}
+/** Ответ executeJson. */
+export interface ScriptJsonData<T = unknown> {
+    /** Разобранное значение переменной RESULT с сохранением типов number, boolean и null. */
+    readonly result: T;
     /** Имя несохранённой коллекции, несшей код; оно попадает в строки лога сервера. */
     readonly executionId: string;
 }

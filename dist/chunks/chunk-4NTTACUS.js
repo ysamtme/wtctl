@@ -9236,6 +9236,12 @@ var HttpTransport = class {
     const timeoutMs = options.timeoutMs ?? this.#timeoutMs;
     if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > MAX_TIMEOUT_MS)
       throw new ArgumentError("timeoutMs: нужно положительное целое число");
+    if (options.signal?.aborted) {
+      throw new WsHcmApiError("http", "HTTP-запрос прерван", {
+        requestSent: false,
+        details: { network: "aborted" }
+      });
+    }
     const streaming = maxResponseBytes === Infinity;
     const streamController = streaming ? new AbortController() : void 0;
     const timeoutSignal = streamController ? streamController.signal : AbortSignal.timeout(timeoutMs);
@@ -9249,6 +9255,7 @@ var HttpTransport = class {
     };
     let requestUrl = this.resolve(path);
     let response;
+    let firstHop = true;
     let headerTimer;
     if (streamController) {
       headerTimer = setTimeout(() => {
@@ -9287,6 +9294,7 @@ var HttpTransport = class {
           } else if (ownsCookieHeader) {
             headers.delete("Cookie");
           }
+          firstHop = false;
           response = await this.#fetch(requestUrl, { ...requestInit, redirect: "manual" });
           this.cookie.capture(response.headers);
         }
@@ -9300,7 +9308,10 @@ var HttpTransport = class {
       throw new WsHcmApiError(
         "http",
         timedOut ? "Истекло время HTTP-запроса" : aborted ? "HTTP-запрос прерван" : "HTTP-запрос не выполнен",
-        { details: { network } }
+        {
+          details: { network },
+          ...firstHop && PRE_CONNECT_FAILURES.has(network) ? { requestSent: false } : {}
+        }
       );
     } finally {
       clearTimeout(headerTimer);
@@ -9335,6 +9346,12 @@ var HttpTransport = class {
     return wrap(response);
   }
 };
+var PRE_CONNECT_FAILURES = /* @__PURE__ */ new Set([
+  "refused",
+  "unknown_host",
+  "unreachable",
+  "certificate"
+]);
 function networkFailure(error) {
   let current = error;
   for (let depth = 0; depth < 5 && current instanceof Error; depth++) {
@@ -10349,20 +10366,29 @@ function directDocumentId(value) {
     return void 0;
   }
 }
-function resolvePhysicalDocumentLocation(idLexeme, dbName = "wt_data") {
-  validateDbName(dbName);
-  if (!/^(?:\d+|0x[0-9a-f]+)$/i.test(idLexeme))
+var MAX_UINT64 = 0xffffffffffffffffn;
+function parsePhysicalObjectId(idLexeme) {
+  if (typeof idLexeme !== "string" || !/^(?:\d+|0x[0-9a-f]+)$/i.test(idLexeme))
     throw new ArgumentError(
       "ID объекта записан неверно: нужна строка 0x… или десятичное число без знака."
     );
+  const isHex = idLexeme.startsWith("0x") || idLexeme.startsWith("0X");
+  const digits = (isHex ? idLexeme.slice(2) : idLexeme).replace(/^0+/, "");
+  if (isHex && digits.length > 16 || !isHex && digits.length > 20)
+    throw new ArgumentError("ID объекта не помещается в 64 бита.");
   const id = BigInt(idLexeme);
+  if (id > MAX_UINT64) throw new ArgumentError("ID объекта не помещается в 64 бита.");
+  return id;
+}
+function resolvePhysicalDocumentLocation(idLexeme, dbName = "wt_data") {
+  validateDbName(dbName);
+  const id = parsePhysicalObjectId(idLexeme);
   if (id < 4000000000n) {
     const base = (id / 100n).toString(10).padStart(4, "0");
     const index = (id % 100n).toString(10).padStart(2, "0");
     return { objectId: id.toString(10), url: `x-local://${dbName}/objects/${base}/${index}.xml` };
   }
   const hex = id.toString(16).toUpperCase().padStart(16, "0");
-  if (hex.length !== 16) throw new ArgumentError("ID объекта не помещается в 64 бита.");
   return {
     objectId: `0x${hex}`,
     url: `x-local://${dbName}/objects/${hex.slice(0, 14)}/${hex.slice(14)}.xml`
@@ -10530,7 +10556,7 @@ function timeout(input) {
     throw new WebSocketHeartbeatError("WS_INVALID_INPUT", { requestSent: false });
   return input.timeoutMs ?? 5e3;
 }
-async function webSocketHeartbeat(http, factory, input = {}) {
+async function webSocketHeartbeat(http, factory, input = {}, options) {
   assertWebSocketAvailable(factory);
   const timeoutMs = timeout(input);
   const cookie = http.cookie.value;
@@ -10538,6 +10564,14 @@ async function webSocketHeartbeat(http, factory, input = {}) {
   if (cookie === void 0 || cookieHeader === void 0 || cookie.length > 1024 || /[\x00-\x20\x7f-\uffff;,"\\]/.test(cookie) || cookieHeader.length > 4096 || /[\x00-\x1f\x7f-\uffff]/.test(cookieHeader))
     throw new WebSocketHeartbeatError("WS_UNAVAILABLE", { requestSent: false });
   http.assertOpen();
+  const signal = options?.signal;
+  if (signal?.aborted) {
+    throw new WsHcmApiError("http", "HTTP-запрос прерван", {
+      operation: "WebSocketHeartbeat",
+      requestSent: false,
+      details: { network: "aborted" }
+    });
+  }
   const url = new URL(ROUTE.replace(/^\/+/, ""), http.baseUrl);
   const origin = url.origin;
   url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
@@ -10562,14 +10596,31 @@ async function webSocketHeartbeat(http, factory, input = {}) {
     let events = 0;
     let finished = false;
     let terminating = false;
+    let aborted = false;
     let failure;
+    function onAbort() {
+      if (finished) return;
+      aborted = true;
+      terminate();
+    }
+    signal?.addEventListener("abort", onAbort, { once: true });
     function settle() {
       if (finished) return;
       finished = true;
       clearTimeout(deadline);
       clearTimeout(disposal);
+      signal?.removeEventListener("abort", onAbort);
       responseSocket?.off("end", onEnd);
       responseSocket?.off("error", onSocketError);
+      if (aborted && !failure) {
+        reject(
+          new WsHcmApiError("http", "HTTP-запрос прерван", {
+            operation: "WebSocketHeartbeat",
+            details: { network: "aborted" }
+          })
+        );
+        return;
+      }
       if (!disposed && !failure) failure = "WS_DISPOSAL_FAILED";
       if (failure) {
         reject(
@@ -11027,7 +11078,7 @@ var WebSession = class _WebSession {
     }
   }
   /** Один штатный heartbeat; ограниченное по времени закрытие сокета — до возврата сводки. */
-  heartbeat(input = {}) {
+  heartbeat(input = {}, options) {
     if (this.#closed)
       return Promise.reject(
         new WsHcmApiError("protocol", "Сессия web закрыта.", { requestSent: false })
@@ -11038,7 +11089,7 @@ var WebSession = class _WebSession {
           requestSent: false
         })
       );
-    const pending = webSocketHeartbeat(this.transport, this.webSocketFactory, input);
+    const pending = webSocketHeartbeat(this.transport, this.webSocketFactory, input, options);
     this.#heartbeat = pending;
     void pending.finally(() => {
       if (this.#heartbeat === pending) this.#heartbeat = void 0;
@@ -11145,6 +11196,7 @@ export {
   parseUrl,
   WsHcmBinaryResponse,
   rpc,
+  parsePhysicalObjectId,
   resolvePhysicalDocumentLocation,
   parsePhysicalDocumentId,
   validateDbName,

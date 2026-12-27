@@ -113,11 +113,11 @@ RESULT = [{ id: doc.DocID + '', lastname: doc.TopElem.lastname + '' }];
 | `server info` | сведения о сервере: версия, ОС, ограничения |
 | `ws heartbeat` | проверка службы WebSocket |
 | `types [ТЕКСТ]` | типы объектов и их каталоги |
-| `schema (ТИП [ТЕКСТ] \| --url АДРЕС)` | поля типа или формы |
+| `schema [ТИП] [--url АДРЕС]` | поля типа или формы (можно задавать вместе) |
 | `query [КАТАЛОГ \| XQUERY]` | поиск в каталоге и чтение всех страниц (`--all`); запрос XQuery |
 | `object get`, `create`, `patch`, `edit`, `delete` | чтение, создание, правка полями, правка в редакторе и удаление объекта |
 | `doc get`, `put`, `delete` | документ по адресу (в терминале и `--format table\|raw` — XML, в JSON — разобранная структура) |
-| `exec` | код на сервере (SP-XML Script) |
+| `exec` | код на сервере (SP-XML Script; `--json-result` сохраняет типы JSON) |
 | `rpc list`, `describe`, `БИБЛИОТЕКА.ФУНКЦИЯ` | функции библиотек сервера и их вызов |
 | `agent run`, `status`, `cancel` | запуск агента сервера в отдельном потоке (с ожиданием или `--no-wait`), состояние запусков и остановка |
 | `tasks list`, `status`, `kill` | список, статус и остановка асинхронных вызовов функций библиотек (`rpc --async`) |
@@ -130,9 +130,10 @@ RESULT = [{ id: doc.DocID + '', lastname: doc.TopElem.lastname + '' }];
 | `mcp` | запуск MCP-сервера (stdio) |
 | `guide`, `guide ТЕМА` | встроенный гайд (текст; с `--json` — ответ JSON) |
 | `completion pwsh\|bash\|zsh` | генерация скрипта автодополнения команд |
-| `version` | версия клиента |
+| `sdk path` | путь и `file://` URL точки входа SDK (без подключения) |
+| `version` | версия клиента (в `--json` включает `sdk: { path, url }`) |
 
-Общие короткие флаги: `-c` (`--connection`), `-o` (`--output`), `-q` (`--quiet`), `-y` (`--yes`), `-h` (`--help`), `-v` (`--version`). Локальные короткие флаги зависят от команды: `-n` (`--limit`, а в `logs tail` — `--lines`), `-f` (`--fields` в `query`, `object get` и `object edit`, `--follow` в `logs tail`), `-w` (`--where`), `-s` (`--set` в `object create`/`patch`, `--search` в `types`/`schema`/`files list`, `--query` в `rpc list`), `-p` (`--params` в `exec`), `-i` (`--input-file`).
+Общие флаги: `--config`, `-c` (`--connection`), `-o` (`--output`), `--format`, `--json`, `-q` (`--quiet`), `-y` (`--yes`), `--output-limit-bytes`, `--timeout-ms`, `--password-stdin`, `-h` (`--help`), `-v` (`--version`). Локальные короткие флаги зависят от команды: `-n` (`--limit`, а в `logs tail` — `--lines`), `-f` (`--fields` в `query`, `object get` и `object edit`, `--follow` в `logs tail`), `-w` (`--where`), `-s` (`--set` в `object create`/`patch`, `--search` в `types`/`schema`/`files list`, `--query` в `rpc list`), `-p` (`--params` в `exec`), `-i` (`--input-file`).
 
 ## Примеры
 
@@ -148,11 +149,14 @@ wtctl query 'for $e in collaborators order by $e/fullname return $e' -f id,fulln
 
 ```shell
 wtctl object get 0x5555555555555501 0x65CCCE16EC975831 -f login,lastname
+wtctl object create group -s code=sales -s "name=Отдел продаж" --preview
 wtctl -c test object patch group 0x65CCCF743BBDFFB7 -s "name=Отдел продаж" --remove comment --preview
+wtctl -c test object patch group 0x65CCCF743BBDFFB7 --set-file desc=./desc.html --preview
 wtctl -c test object patch group 0x65CCCF743BBDFFB7 -i patch.json --preview
 wtctl -c test object edit group 0x65CCCF743BBDFFB7 -f name,code
 wtctl -c test object patch collaborator 0x65CCCE16EC975831 --resave
 wtctl -c test object delete group 0x65CCCF743BBDFFB7
+wtctl -c test object delete group 0x65CCCF743BBDFFB7 0x65CCCF743BBDFFB8 --permanent
 ```
 
 Код на сервере, синхронный и асинхронный вызов функций библиотек и агенты сервера (примеры выполнения — для `-c test`):
@@ -222,14 +226,14 @@ wtctl config remove old-test
   | одно из значений | — | `поле:in=a,b,c` | `-w state_id:in=1,2` |
   | объект JSON | `'{…}'` | — | `--where '{\"is_dismiss\":false}'` |
 
-- **`object create` и `object patch`:** повторяемые `-s` / `--set путь=значение` (строка) и `--set-json путь=JSON` работают самостоятельно и вместе с `--input-file`, `--stdin` и `--args`; флаги `--remove путь`, `--preview` и `--resave` (как и селекторы `[…]` в путях) относятся только к `object patch`.
-- **`object get`:** принимает несколько ID позиционно (`wtctl object get 0x1 0x2` или `wtctl object get collaborator 0x1 0x2`, до 100 штук) наравне с `--ids`.
+- **`object create` и `object patch`:** повторяемые `-s` / `--set путь=значение` (строка) и `--set-json путь=JSON` работают самостоятельно и вместе с `--input-file`, `--stdin` и `--args`; флаг `--preview` работает в обеих командах при правах только на чтение; флаги `--set-file путь=файл` (подстановка локального файла UTF-8 в строковое поле, повторяемый), `--remove путь` и `--resave` (как и селекторы `[…]` в путях) относятся только к `object patch`.
+- **`object get` и `object delete`:** принимают несколько ID позиционно (`wtctl object get 0x1 0x2`, `wtctl object delete group 0x1 0x2 --permanent`, до 100 штук) наравне с повторяемым флагом `--ids` (в интерактивном терминале перед удалением показывается число объектов и запрашивается `[y/N]`).
 - **Позиционный поиск:** `types`, `schema ТИП`, `rpc list`, `files list АДРЕС` и `logs search ФАЙЛ` принимают строку поиска позиционно либо через прежние флаги (`--search`, `--query`, `--text`) — два источника одновременно отклоняются.
 - **`rpc`:** принимает как `БИБЛИОТЕКА ФУНКЦИЯ`, так и `БИБЛИОТЕКА.ФУНКЦИЯ`, а простые скалярные аргументы можно передавать позиционно после имени функции (целые до 15 цифр и `true`/`false`/`null` распознаются автоматически, ведущие нули, дробные и 64-битные ID остаются строками; остальные типы — через `--args`, `--input-file` или `--stdin`).
-- **`exec`:** параметры `PARAMS` задаются либо файлом `--params-file`, либо повторяемыми `-p ключ=значение` (целые до 15 цифр и `true`/`false`/`null` распознаются автоматически, дробные, ведущие нули и 64-битные ID остаются строками; строку вроде `"5"` передают через `--param-json 'x=\"5\"'` или файл) и `--param-json ключ=JSON` (совмещать `--params-file` с `-p`/`--param-json` нельзя). `-p` также принимает JSON-объект `'{…}'`.
+- **`exec`:** многострочный код передаётся через `--input-file` или `--stdin` (на Windows обёртка `wtctl.cmd` обрезает позиционный аргумент по переносу строки). Флаг `--json-result` кодирует `RESULT` на сервере через `EncodeJson(RESULT)` и возвращает разобранный JSON с сохранением типов `number`, `boolean` и `null` (64-битные ID всё равно возвращаются строкой: `doc.DocID + ''`; при превышении `outputLimitBytes` результат дочитывается автоматически). Параметры `PARAMS` задаются либо файлом `--params-file`, либо повторяемыми `-p ключ=значение` (целые до 15 цифр и `true`/`false`/`null` распознаются автоматически, дробные, ведущие нули и 64-битные ID остаются строками; строку вроде `"5"` передают через `--param-json 'x=\"5\"'` или файл) и `--param-json ключ=JSON` (совмещать `--params-file` с `-p`/`--param-json` нельзя). `-p` также принимает JSON-объект `'{…}'`.
 - **`files write` и `files upload`:** локальный файл можно указать аргументом без флага (`wtctl files write АДРЕС ФАЙЛ`, `wtctl files upload ФАЙЛ [--name ИМЯ]`), а прежний вид с `--input-file` продолжает работать.
 
-Повторяемые флаги — `-w`/`--where`, `-s`/`--set`, `--set-json`, `--remove`, `-p`/`--params`, `--param-json`, а также `--objects` в `agent run`; повтор остальных флагов отклоняется как ошибка аргументов.
+Повторяемые флаги — `-w`/`--where`, `-s`/`--set`, `--set-json`, `--set-file`, `--remove`, `-p`/`--params`, `--param-json`, `--ids` в `object get` и `object delete`, а также `--objects` в `agent run`; повтор остальных флагов отклоняется как ошибка аргументов.
 
 ### Файлы, stdin и JSON
 
@@ -293,7 +297,7 @@ ID объекта пишется как есть, `0x…` или десятич�
 | 2 | неверные аргументы команды |
 | 3 | ответ не поместился и сохранён локально: `result read`, `result export` или `--output` |
 
-Если `outputLimitBytes` не задан явно ни в файле подключений, ни в `WTCTL_OUTPUT_LIMIT_BYTES`, предел по умолчанию составляет **256 КиБ** для читаемого вывода в терминале (`auto` и `--format table`) и при потоковом слежении за логами (в том числе при перенаправлении); в остальных случаях действуют прежние **24 КиБ**. Без `--output` ответ больше этого предела сохраняется локально, CLI печатает `meta.resultId` и завершается с кодом `3` (операция при этом уже выполнена: запись или код на сервере повторять не нужно; дочитать можно через `wtctl result read ID` или `wtctl result export ID --to ФАЙЛ`, подробнее — в [configuration.md](configuration.md#сохранённые-результаты)).
+Если `outputLimitBytes` не задан явно флагом `--output-limit-bytes`, в файле подключений или в `WTCTL_OUTPUT_LIMIT_BYTES`, предел по умолчанию составляет **256 КиБ** для читаемого вывода в терминале (`auto` и `--format table`) и при потоковом слежении за логами (в том числе при перенаправлении); в остальных случаях действуют прежние **24 КиБ**. Глобальные флаги `--output-limit-bytes N` (от 1 КиБ до 32 МиБ) и `--timeout-ms N` (от 1 до 600 000 мс) перекрывают настройки подключения и переменные окружения на один вызов, включая неинтерактивный режим и pipe. Без `--output` ответ больше предела сохраняется локально, CLI печатает `meta.resultId` и завершается с кодом `3` (операция при этом уже выполнена: запись или код на сервере повторять не нужно; дочитать можно через `wtctl result read ID` или `wtctl result export ID --to ФАЙЛ`, подробнее — в [configuration.md](configuration.md#сохранённые-результаты)).
 
 `-o` / `--output ФАЙЛ` сохраняет полный ответ в файл: для `json`, `jsonl`, `csv`, `tsv`, а также `files read` и `logs read` в формате `raw` выгрузка из сохранённого результата идёт потоково (без предела форматирования 8 МиБ, но сама операция по-прежнему ограничена `maxResponseBytes`), а для читаемого вывода (`auto` в терминале и `--format table`) и остальных команд в формате `raw` результат форматируется в памяти (до 8 МиБ):
 
@@ -343,11 +347,10 @@ ID объекта пишется как есть, `0x…` или десятич�
 Для быстрой выгрузки из терминала хватает `wtctl query collaborators -w is_dismiss=false -f id,fullname,hire_date --order id --all --format csv -o collaborators.csv` (для двоичных файлов с сервера аналогично используется `wtctl files read АДРЕС --to ./file.bin`, одинаково работающий в PowerShell 5.1, PowerShell 7 и bash). Когда нужна собственная обработка полей и контроль каждой страницы в скрипте, используется постраничный цикл с `--json`:
 
 ```shell
-$env:WTCTL_OUTPUT_LIMIT_BYTES = 1048576
 $rows = @()
 $start = 0
 while ($null -ne $start) {
-  $out = wtctl query --catalog collaborators --where '{\"is_dismiss\":false}' --fields id,fullname,hire_date --order id --limit 500 --start-position $start --json
+  $out = wtctl --output-limit-bytes 2097152 query --catalog collaborators --where '{\"is_dismiss\":false}' --fields id,fullname,hire_date --order id --limit 500 --start-position $start --json
   if ($LASTEXITCODE -eq 3) { throw 'Страница не поместилась в ответ: уменьшить --limit.' }
   if ($LASTEXITCODE -ne 0) { throw "wtctl завершился с кодом ${LASTEXITCODE}: $out" }
   $page = ($out | ConvertFrom-Json).data
@@ -361,7 +364,7 @@ while ($null -ne $start) {
 $rows | Export-Csv collaborators.csv -NoTypeInformation -Encoding UTF8
 ```
 
-- `WTCTL_OUTPUT_LIMIT_BYTES` поднимает [предел ответа](configuration.md#сохранённые-результаты) до наибольшего: в предел по умолчанию 500 строк не помещаются.
+- `--output-limit-bytes` (или `WTCTL_OUTPUT_LIMIT_BYTES`) поднимает [предел ответа](configuration.md#сохранённые-результаты) до 32 МиБ: в предел по умолчанию (24 КиБ при перенаправлении) 500 строк не помещаются.
 - Код 3 значит, что страница всё равно не поместилась: в `$out` только её начало, а не все строки.
 - `incomplete` — страница, которую отвергла база данных, а не конец строк.
 - Столбцы идут в порядке `--fields`.
@@ -456,9 +459,11 @@ wtctl exec --input-file examples/script-params.js --params-file params.json
 
 Это не транзакция: по умолчанию выполнение останавливается после первой ошибки (`"stopOnError": false` продолжает остальные шаги), а уже выполненные шаги не откатываются. Права проверяются для каждого шага, интерактивных подтверждений для `objects.delete`, `files.delete` и `tasks kill` внутри пакета нет.
 
-## Список операций без подключения
+## Команды без подключения
 
 `wtctl api list` и `wtctl api describe ОПЕРАЦИЯ` читают список операций из пакета без настроек подключения и не обращаются к серверу (флаг `--offline` сохранён для совместимости).
+
+`wtctl sdk path` печатает путь и `file://` URL точки входа SDK (`dist/index.js`) без подключения и без чтения файла подключений: с `--format raw` — чистый путь к файлу, с `--json` — `{"path","url","version"}`. Тот же `{path, url}` входит в поле `data.sdk` ответа `wtctl version --json`.
 
 ## Встроенный гайд
 

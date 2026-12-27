@@ -47,7 +47,7 @@ export declare class WebSession {
     private constructor();
     static open(defaults: ClientDefaults, options?: RequestOptions): Promise<WebSession>;
     /** Один штатный heartbeat; ограниченное по времени закрытие сокета — до возврата сводки. */
-    heartbeat(input?: WebSocketHeartbeatInput): Promise<WebSocketHeartbeatData>;
+    heartbeat(input?: WebSocketHeartbeatInput, options?: RequestOptions): Promise<WebSocketHeartbeatData>;
     /** Снять локальный доступ, не утверждая, что очистку на сервере подтвердили. */
     disposeLocal(): void;
     /** Идемпотентно закрыть web LDS, пройти обе страницы выхода, очистить cookie лишь этой сессии. */

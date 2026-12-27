@@ -9,7 +9,7 @@ import {
   isTransportFailure,
   rawXml,
   rawXmlElement
-} from "./chunk-LX7NOYWD.js";
+} from "./chunk-4NTTACUS.js";
 
 // src/operation.ts
 function isStepReference(value) {
@@ -188,8 +188,10 @@ function validate(value, schema2, path = "args") {
         throw new ArgumentError(`${path}.${key}: обязательное значение не задано.`);
     for (const [key, child] of Object.entries(object2)) {
       const childSchema = Object.hasOwn(properties, key) ? properties[key] : void 0;
-      if (childSchema) validate(child, childSchema, `${path}.${key}`);
-      else if (schema2.additionalProperties === false)
+      if (childSchema) {
+        if (child === void 0) continue;
+        validate(child, childSchema, `${path}.${key}`);
+      } else if (schema2.additionalProperties === false)
         throw new ArgumentError(`${path}.${key}: такого аргумента у операции нет.`);
       else if (schema2.additionalProperties && typeof schema2.additionalProperties === "object")
         validate(child, schema2.additionalProperties, `${path}.${key}`);
@@ -233,7 +235,7 @@ function normalized(value, schema2) {
   if (schema2.type === "object" && value && typeof value === "object") {
     const properties = schema2.properties ?? {};
     return Object.fromEntries(
-      Object.entries(value).map(([key, child]) => [
+      Object.entries(value).filter(([key, child]) => !(child === void 0 && Object.hasOwn(properties, key))).map(([key, child]) => [
         key,
         normalized(child, Object.hasOwn(properties, key) ? properties[key] : {})
       ])
@@ -289,7 +291,7 @@ managed.push({
   },
   invoke: async (gateway, args, options) => {
     gateway.client.assertWebSocketAvailable();
-    return (await gateway.web(options)).heartbeat(args);
+    return (await gateway.web(options)).heartbeat(args, options);
   }
 });
 var sessionDescriptions = {

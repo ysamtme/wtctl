@@ -3,19 +3,21 @@ const require = __wtctlRequire(import.meta.url);
 import {
   VERSION,
   discoverOperations,
-  errorInFrontendTerms,
   guide,
   guideTopics,
   operationHelp
-} from "./chunk-M63XXHDB.js";
+} from "./chunk-WO5EG2QY.js";
 import {
   HcmError,
+  errorInFrontendTerms,
   isSimilarName,
   operationWritesLocalDisk,
-  similarHint
-} from "./chunk-ECNLDFM4.js";
-import "./chunk-O4SU4I6F.js";
-import "./chunk-LX7NOYWD.js";
+  readLocalUtf8File,
+  similarHint,
+  withMcpLocalFileRules
+} from "./chunk-2ZKTWVY2.js";
+import "./chunk-B2YFOVPZ.js";
+import "./chunk-4NTTACUS.js";
 import {
   __commonJS,
   __export,
@@ -18406,14 +18408,11 @@ var Server = class extends Protocol {
 };
 
 // src/mcp/server.ts
-import { open } from "node:fs/promises";
-import { isAbsolute } from "node:path";
-var MAX_SCRIPT_FILE_BYTES = 16 * 1024 * 1024;
-function text(description, required2 = false, maximum = 2048) {
-  const validator = external_exports.string().min(1).max(maximum);
+function text(description, required2 = false, maximum = 2048, allowEmpty = false) {
+  const base = allowEmpty ? external_exports.string().max(maximum) : external_exports.string().min(1).max(maximum);
   return {
     required: required2,
-    validator: required2 ? validator : validator.optional(),
+    validator: required2 ? base : base.optional(),
     schema: { type: "string", description }
   };
 }
@@ -18471,15 +18470,21 @@ var LOCAL_ERROR_CODES = /* @__PURE__ */ new Set([
   "EXECUTE_DISABLED",
   "NOT_CONFIGURED",
   "RUNTIME_CLOSED",
-  "CHECK_FAILED",
   "INVALID_ARGUMENT",
   "INVALID_IDENTIFIER",
+  "INVALID_OPERATION_ID",
   "DUPLICATE_STEP",
   "INVALID_FILTER_OPERATOR",
   "INVALID_FILTER_VALUE",
   "INVALID_FIELDS",
   "INVALID_RPC_ARGUMENT",
   "INVALID_PATCH_PATH",
+  "INVALID_PATCH",
+  "PATCH_LIMIT",
+  "PATCH_PATH_MISSING",
+  "IMMUTABLE_ID",
+  "INVALID_FIELD_VALUE",
+  "INVALID_TYPE",
   "INVALID_RESULT_ID",
   "INVALID_RESULT_FORMAT",
   "RESULT_NOT_FOUND",
@@ -18487,15 +18492,41 @@ var LOCAL_ERROR_CODES = /* @__PURE__ */ new Set([
   "UNKNOWN_TOPIC",
   "DELETE_MODE_REQUIRED",
   "QUERY_ARGUMENT",
-  "FILE_EXISTS"
+  "FILE_EXISTS",
+  "FILE_IS_DOCUMENT",
+  "FILE_NOT_FOUND",
+  "FILE_UNREADABLE",
+  "FILE_TOO_LARGE",
+  "FOLDER_NOT_FOUND",
+  "UPLOAD_REFUSED",
+  "INVALID_LOG_FILE",
+  "INVALID_LOG_CURSOR",
+  "INVALID_LOG_DATE",
+  "INVALID_LOG_LEVEL",
+  "INVALID_BATCH",
+  "NESTED_BATCH",
+  "INVALID_REFERENCE",
+  "REFERENCE_DEPTH",
+  "RPC_SERVER_ONLY",
+  "RPC_METADATA_TOO_LARGE",
+  "CONFLICT",
+  "TARGET_MISMATCH",
+  "FORM_TYPE_MISMATCH",
+  "FORM_DEPTH_LIMIT"
 ]);
+function isNetworkStatus(status) {
+  return status === void 0 || status === 502 || status === 503 || status === 504;
+}
 function isNetworkLoss(result) {
   if (result.ok) return false;
-  if (result.error?.code === "PLATFORM_HTTP") {
-    const status = result.error.details?.status;
-    return status === void 0 || status === 502 || status === 503 || status === 504;
+  const code = result.error?.code;
+  if (code === "PLATFORM_HTTP") return isNetworkStatus(result.error?.details?.status);
+  if (code === "AGENT_STATUS_FAILED" || code === "DELETE_PARTIAL_FAILED") {
+    const details = result.error?.details;
+    return details?.networkLoss === true || details?.causeCode === "PLATFORM_HTTP" && isNetworkStatus(details?.status);
   }
-  if (result.error?.code === "BATCH_FAILED") {
+  if (code === "CHECK_FAILED") return result.error?.details?.networkLoss === true;
+  if (code === "BATCH_FAILED") {
     const steps = result.data?.results;
     if (Array.isArray(steps)) {
       return steps.some(
@@ -18509,7 +18540,16 @@ function isLocalFailure(result) {
   const code = result.error?.code;
   if (!code) return false;
   if (code.startsWith("mcp.") || LOCAL_ERROR_CODES.has(code)) return true;
-  return code === "SCRIPT_FAILED" && result.error?.details?.executionId === void 0;
+  if (code === "SCRIPT_FAILED" && result.error?.details?.executionId === void 0) return true;
+  if (code === "BATCH_FAILED") {
+    const steps = result.data?.results;
+    if (Array.isArray(steps) && steps.length > 0) {
+      return steps.every(
+        (step) => step !== null && typeof step === "object" && "ok" in step && step.ok === false && isLocalFailure(step)
+      );
+    }
+  }
+  return false;
 }
 var HcmMcpTools = class {
   constructor(runtime, options = {}) {
@@ -18600,7 +18640,7 @@ var HcmMcpTools = class {
       {
         type: text("Тип объекта, например collaborator (имена — в hcm_types). Нужен type или url."),
         url: text("Адрес формы вместо типа."),
-        search: text("Слова пути, заголовка, каталога ссылки; любая глубина."),
+        search: text("Слова пути, заголовка, каталога ссылки; любая глубина.", false, 2048, true),
         path: text("Поля внутри этой структуры."),
         deep: boolean3("Вложенные поля всех уровней; страницы те же."),
         origin: enumeration(
@@ -18686,12 +18726,13 @@ var HcmMcpTools = class {
     register(
       "hcm_object_create",
       "Создать объект",
-      "Создать объект. ID выдаёт сервер, он будет в ответе. Обработчики, которые админка выполняет при создании, не запускаются. Если исход неясен, не повторяй: сначала найди объект.",
+      "Создать объект (ID выдаёт сервер); preview:true проверяет без создания. Обработчики админки не запускаются. При неясном исходе сначала найди объект.",
       {
         type: text("Тип объекта.", true),
         data: record2("Поля нового объекта, без id.", true),
-        formUrl: text("Адрес формы, если она не стандартная."),
-        dbName: text("База, если не основная.")
+        formUrl: text("Нестандартная форма."),
+        dbName: text("База, если не основная."),
+        preview: boolean3("Проверить без создания.")
       },
       "write",
       call("objects.create"),
@@ -18707,7 +18748,7 @@ var HcmMcpTools = class {
     register(
       "hcm_object_patch",
       "Изменить объект",
-      "Изменить поля объекта; остальное в документе сохраняется. Укажи id или url. Путь к полю: name; access.access_level; элемент списка по номеру items[0] или по ключу custom_elems.custom_elem[name=tub_num].value. preview:true показывает изменения и ничего не записывает.",
+      "Изменить поля объекта (id или url), остальное сохраняется. Пути: name; a.b; items[0]; custom_elems.custom_elem[name=код].value. preview:true не записывает.",
       {
         ...target,
         patch: {
@@ -18716,29 +18757,36 @@ var HcmMcpTools = class {
           validator: external_exports.union([external_exports.record(external_exports.unknown()), patchItems]).optional(),
           schema: { type: "object", description: "Что записать: {путь: значение}." }
         },
+        patchFiles: {
+          required: false,
+          validator: external_exports.record(external_exports.string().min(1).max(4096), external_exports.string().min(1).max(2048)).optional(),
+          schema: {
+            type: "object",
+            description: "Файлы UTF-8 в строковые поля: {путь: полный_путь}."
+          }
+        },
         remove: names("Пути, которые удалить.", 4096),
-        expectedFingerprint: text("fingerprint из чтения для проверки изменений."),
+        expectedFingerprint: text("fingerprint из чтения."),
         preview: boolean3("Показать изменения без записи."),
-        resave: boolean3("Сохранить и без правок: сервер обновит поля-копии из связанных объектов.")
+        resave: boolean3("Сохранить без правок: сервер обновит поля-копии.")
       },
       "write",
-      (args) => this.runtime.call("objects.patch", args),
+      call("objects.patch"),
       {
         rule: {
-          test: (args) => targetRule.test(args) && (args.patch !== void 0 || Array.isArray(args.remove) || args.resave === true),
-          message: "Укажи id или url и хотя бы одно из patch, remove, resave."
+          test: (args) => targetRule.test(args) && (args.patch !== void 0 || args.patchFiles !== void 0 && Object.keys(args.patchFiles).length > 0 || Array.isArray(args.remove) || args.resave === true),
+          message: "Укажи id или url и хотя бы одно из patch, patchFiles, remove, resave."
         }
       }
     );
     register(
       "hcm_object_delete",
       "Удалить объект",
-      "Удалить объект безвозвратно, без корзины. Укажи id или url и permanent:true.",
+      "Удалить объект(ы) безвозвратно: id, url или ids (до 100) и permanent:true.",
       {
         ...target,
-        catalog: text(
-          "Каталог для проверки удаления; иначе выбирается сам, если у типа один каталог."
-        ),
+        ids: names("До 100 ID строками."),
+        catalog: text("Каталог проверки; иначе выбирается сам."),
         permanent: {
           required: true,
           validator: external_exports.literal(true),
@@ -18747,7 +18795,12 @@ var HcmMcpTools = class {
       },
       "write",
       call("objects.delete"),
-      { rule: targetRule }
+      {
+        rule: {
+          test: (args) => given(args.id) || given(args.url) || Array.isArray(args.ids),
+          message: "Укажи id, url или ids."
+        }
+      }
     );
     register(
       "hcm_script",
@@ -18761,70 +18814,13 @@ var HcmMcpTools = class {
       "execute",
       async ({ file, ...args }) => {
         if (file === void 0) return this.runtime.call("execute.script", args);
-        const filePath = file;
-        if (!isAbsolute(filePath) || filePath.includes("\0"))
-          return this.error(
-            "hcm_script",
-            "mcp.file_unreadable",
-            "Путь к файлу с кодом должен быть полным.",
-            "Задай полный путь к файлу на компьютере, где запущен MCP-сервер."
-          );
-        let bytes;
-        let handle;
-        try {
-          handle = await open(filePath, "r");
-          const info = await handle.stat();
-          if (!info.isFile())
-            return this.error(
-              "hcm_script",
-              "mcp.file_unreadable",
-              "По этому пути не файл с кодом.",
-              "Укажи полный путь к обычному файлу с кодом."
-            );
-          if (info.size > MAX_SCRIPT_FILE_BYTES)
-            return this.error(
-              "hcm_script",
-              "mcp.file_too_large",
-              "Файл с кодом превышает предел 16 МиБ.",
-              "Уменьши файл с кодом или раздели обработку на несколько вызовов."
-            );
-          const chunks = [];
-          let total = 0;
-          const scratch = Buffer.allocUnsafe(65536);
-          for (; ; ) {
-            const { bytesRead } = await handle.read(scratch, 0, scratch.length, null);
-            if (bytesRead === 0) break;
-            total += bytesRead;
-            if (total > MAX_SCRIPT_FILE_BYTES)
-              return this.error(
-                "hcm_script",
-                "mcp.file_too_large",
-                "Файл с кодом превышает предел 16 МиБ.",
-                "Уменьши файл с кодом или раздели обработку на несколько вызовов."
-              );
-            chunks.push(Buffer.from(scratch.subarray(0, bytesRead)));
-          }
-          bytes = Buffer.concat(chunks, total);
-        } catch {
-          return this.error(
-            "hcm_script",
-            "mcp.file_unreadable",
-            "Файл с кодом не прочитан.",
-            "Проверь путь: он задаётся полным, файл читается на компьютере, где запущен MCP-сервер."
-          );
-        } finally {
-          await handle?.close().catch(() => void 0);
-        }
         let code;
         try {
-          code = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-        } catch {
-          return this.error(
-            "hcm_script",
-            "mcp.file_unreadable",
-            "Файл с кодом должен быть текстом UTF-8.",
-            "Сохрани файл в кодировке UTF-8 и повтори."
-          );
+          code = await readLocalUtf8File(file, { mcp: true, codeFile: true });
+        } catch (error2) {
+          if (error2 instanceof HcmError)
+            return this.error("hcm_script", error2.code, error2.message, error2.hint ?? "");
+          throw error2;
         }
         return this.runtime.call("execute.script", { ...args, code });
       },
@@ -18844,7 +18840,7 @@ var HcmMcpTools = class {
       call("runtime.query")
     );
     const logWindow = {
-      file: text("Имя файла из hcm_logs_list.", true),
+      file: text("Имя файла .log или тип лога (xhttp) из hcm_logs_list.", true),
       tailBytes: integer2("Сколько байт взять с конца.", Number.MAX_SAFE_INTEGER, 1),
       full: boolean3("Весь файл вместо tailBytes.")
     };
@@ -18870,7 +18866,7 @@ var HcmMcpTools = class {
     register(
       "hcm_logs_read",
       "Текст лога",
-      "Текст лога: по умолчанию конец файла, сколько помещается в ответ; целиком — full:true. В файл его сохраняет hcm_result_export (meta.resultId, format:'text'), большой дочитывает hcm_result_read.",
+      "Текст лога: по умолчанию конец файла, сколько помещается в ответ; целиком — full:true. Большой ответ сохраняется под meta.resultId (hcm_result_read, hcm_result_export с format:'text').",
       logWindow,
       "read",
       call("logs.read"),
@@ -19041,6 +19037,9 @@ var HcmMcpTools = class {
       const extra = parsed.error.issues.flatMap(
         (issue2) => issue2.code === "unrecognized_keys" ? issue2.keys.map((key) => [...issue2.path, key]) : []
       );
+      const hasExtraConnection = extra.some(
+        (path) => path.length === 1 && path[0] === "connection"
+      );
       const extraNames = extra.filter((path) => named(path.at(-1))).map((path) => path.filter(named).join(".")).join(", ");
       const bound = validation.find((issue2) => issue2.maximum !== void 0);
       const rule = validation.find((issue2) => issue2.code === "custom" && issue2.message);
@@ -19051,12 +19050,12 @@ var HcmMcpTools = class {
         name,
         "mcp.invalid_arguments",
         extra.length ? `Аргументы не подходят инструменту: ${extra.length > 1 ? "лишние аргументы" : "лишний аргумент"}${extraNames ? ` ${extraNames}` : ""}.` : bound ? `Аргументы не подходят инструменту: ${bound.path} — не больше ${bound.maximum}.` : rule ? `Аргументы не подходят инструменту. ${rule.message}` : "Аргументы не подходят инструменту.",
-        `Причины — в details.validation.${bound?.path === "limit" ? " Остальное читается следующими страницами." : ""}${idTypeIssue ? " ID передавай строкой." : ""}`
+        `Причины — в details.validation.${bound?.path === "limit" ? " Остальное читается следующими страницами." : ""}${idTypeIssue ? " ID передавай строкой." : ""}${hasExtraConnection ? " Одно подключение MCP-сервера задаётся в настройках; для другого подключения используй CLI wtctl -c ИМЯ или отдельный экземпляр MCP-сервера." : ""}`
       );
       return mcpResult({ ...failed, error: { ...failed.error, details: { validation } } });
     }
     try {
-      const result = await tool.run(parsed.data);
+      const result = await withMcpLocalFileRules(() => tool.run(parsed.data));
       if (result.ok && tool.plain)
         return { content: [{ type: "text", text: tool.plain(result.data) }] };
       const formatted = errorInFrontendTerms(result, "mcp");
@@ -19089,7 +19088,7 @@ var HcmMcpTools = class {
       this.#consecutiveNetworkErrors++;
       if (this.#consecutiveNetworkErrors >= 2 && result.error) {
         const stop = "Уже несколько запросов подряд не получили ответа от сервера: остановись и сообщи пользователю, не повторяй вызовы до восстановления связи.";
-        const hint = result.error.mutationOutcome === "indeterminate" && result.error.hint ? `${stop} ${result.error.hint}` : stop;
+        const hint = (result.error.mutationOutcome === "indeterminate" || result.error.mutationOutcome === "confirmed") && result.error.hint ? `${stop} ${result.error.hint}` : stop;
         return {
           ...result,
           error: {
@@ -19106,10 +19105,10 @@ var HcmMcpTools = class {
   result(operationId, data) {
     return { ok: true, data, meta: { operationId, connection: this.#connection, durationMs: 0 } };
   }
-  error(operationId, code, message, hint) {
+  error(operationId, code, message, hint, details) {
     return {
       ok: false,
-      error: { code, message, hint },
+      error: { code, message, hint, ...details ? { details } : {} },
       meta: { operationId, connection: this.#connection, durationMs: 0 }
     };
   }

@@ -5,106 +5,8 @@ import {
   operationMap,
   operationNotes,
   operationSummary,
-  operationTopic,
-  unknownOperationHint
-} from "./chunk-ECNLDFM4.js";
-
-// src/frontend-names.ts
-var NAMES = {
-  "runtime.status": ["hcm_status", "wtctl status"],
-  "runtime.check": ["hcm_check", "wtctl check"],
-  "runtime.query": ["hcm_query", "wtctl query"],
-  "runtime.batch": [void 0, "wtctl run"],
-  "server.info": [void 0, "wtctl server info"],
-  "schema.types": ["hcm_types", "wtctl types"],
-  "schema.get": ["hcm_schema", "wtctl schema"],
-  "objects.get": ["hcm_object_get", "wtctl object get"],
-  "objects.create": ["hcm_object_create", "wtctl object create"],
-  "objects.patch": ["hcm_object_patch", "wtctl object patch"],
-  "objects.delete": ["hcm_object_delete", "wtctl object delete"],
-  "files.read": [void 0, "wtctl files read"],
-  "files.exists": [void 0, "wtctl files exists"],
-  "files.list": [void 0, "wtctl files list"],
-  "files.write": [void 0, "wtctl files write"],
-  "files.delete": [void 0, "wtctl files delete"],
-  "web.pages.uploadFile": [void 0, "wtctl files upload"],
-  "native.lds.loadDoc": [void 0, "wtctl doc get"],
-  "native.lds.putDoc": [void 0, "wtctl doc put"],
-  "native.lds.deleteDoc": [void 0, "wtctl doc delete"],
-  "rpc.list": [void 0, "wtctl rpc list"],
-  "rpc.describe": [void 0, "wtctl rpc describe"],
-  "rpc.call": [void 0, "wtctl rpc"],
-  "execute.script": ["hcm_script", "wtctl exec"],
-  "agents.run": [void 0, "wtctl agent run"],
-  "agents.status": [void 0, "wtctl agent status"],
-  "agents.cancel": [void 0, "wtctl agent cancel"],
-  "logs.list": ["hcm_logs_list", "wtctl logs list"],
-  "logs.read": ["hcm_logs_read", "wtctl logs read"],
-  "logs.search": ["hcm_logs_search", "wtctl logs search"],
-  "logs.follow": ["hcm_logs_follow", "wtctl logs follow"],
-  "results.read": ["hcm_result_read", "wtctl result read"],
-  "results.export": ["hcm_result_export", "wtctl result export"],
-  "web.websocket.heartbeat": [void 0, "wtctl ws heartbeat"],
-  "api.list": ["hcm_api_list", "wtctl api list"],
-  "api.describe": ["hcm_api_describe", "wtctl api describe"]
-};
-var PATTERN = new RegExp(
-  `(?<![\\w.])(?:${Object.keys(NAMES).map((id) => id.replaceAll(".", "\\.")).join("|")})(?!\\w|\\.\\w)`,
-  "g"
-);
-function name(id, frontend) {
-  return Object.hasOwn(NAMES, id) ? NAMES[id]?.[frontend === "mcp" ? 0 : 1] ?? id : id;
-}
-function renamed(text, frontend) {
-  return text.replace(PATTERN, (id) => name(id, frontend));
-}
-function errorInFrontendTerms(result, frontend) {
-  const steps = result.data?.results;
-  if (result.meta.operationId === "runtime.batch" && Array.isArray(steps))
-    result = {
-      ...result,
-      data: {
-        ...result.data,
-        results: steps.map(
-          (step) => step && typeof step === "object" && step.meta ? errorInFrontendTerms(step, frontend) : step
-        )
-      }
-    };
-  const checks = result.data?.checks;
-  if (result.meta.operationId === "runtime.check" && Array.isArray(checks))
-    result = {
-      ...result,
-      data: {
-        ...result.data,
-        checks: checks.map(
-          (item) => item && typeof item === "object" && typeof item.reason === "string" ? {
-            ...item,
-            reason: renamed(item.reason, frontend)
-          } : item
-        )
-      }
-    };
-  const stored = result.data;
-  if (typeof stored?.hint === "string")
-    result = {
-      ...result,
-      data: { ...result.data, hint: renamed(stored.hint, frontend) }
-    };
-  const error = result.error;
-  if (!error) return result;
-  const unknown = error.code === "UNKNOWN_OPERATION";
-  const asked = error.details?.operationId;
-  return {
-    ...result,
-    error: {
-      ...error,
-      message: unknown ? error.message : renamed(error.message, frontend),
-      ...error.hint === void 0 ? {} : {
-        hint: unknown && typeof asked === "string" ? unknownOperationHint(asked, (id) => name(id, frontend)) : renamed(error.hint, frontend)
-      }
-    }
-  };
-}
+  operationTopic
+} from "./chunk-2ZKTWVY2.js";
 
 // src/guide-topics.ts
 var GUIDE_TOPICS = [
@@ -169,7 +71,7 @@ async function guide(topic = "start", local) {
       "В гайде нет такой темы.",
       `Темы: ${GUIDE_TOPICS.join(", ")}.`
     );
-  const { GUIDE_PAGES } = await import("./guide-texts-32BCZ432.js");
+  const { GUIDE_PAGES } = await import("./guide-texts-GQNE6HNO.js");
   const page = GUIDE_PAGES[index];
   return local && topic === "cli-sdk" ? { ...page, text: `${page.text}
 
@@ -209,25 +111,43 @@ function compactOperationPage(page, cursor = 0) {
 var PAYLOAD_FORMS = {
   binary: { description: 'Текст строкой или {base64:"…"} для двоичных данных.' },
   xml: { type: "string", description: "Текст XML." },
+  "xml-box": { description: 'Значение строкой или {xml:"…"} для XML.' },
   "xml-element": { type: "string", description: "Текст XML одного элемента." }
 };
-function payloadKinds(schema, found = /* @__PURE__ */ new Set()) {
-  if (Array.isArray(schema)) for (const item of schema) payloadKinds(item, found);
-  else if (schema && typeof schema === "object") {
-    const kind = schema["x-normalization"];
-    if (typeof kind === "string") found.add(kind.replace(/-box$/, ""));
-    for (const child of Object.values(schema)) payloadKinds(child, found);
+function payloadBranchKind(branch) {
+  if (!branch || typeof branch !== "object" || Array.isArray(branch)) return void 0;
+  const node = branch;
+  if (typeof node["x-normalization"] === "string") return node["x-normalization"];
+  if (node.type === "string" && Object.keys(node).every((key) => key === "type" || key === "description"))
+    return "string";
+  return void 0;
+}
+function payloadForm(branches) {
+  if (branches.length === 0) return void 0;
+  const kinds = /* @__PURE__ */ new Set();
+  for (const branch of branches) {
+    const kind = payloadBranchKind(branch);
+    if (kind === void 0) return void 0;
+    kinds.add(kind);
   }
-  return found;
+  if (kinds.has("binary")) return PAYLOAD_FORMS.binary;
+  if (kinds.has("xml")) return PAYLOAD_FORMS.xml;
+  if (kinds.has("xml-element") || kinds.has("xml-element-box")) return PAYLOAD_FORMS["xml-element"];
+  if (kinds.has("xml-box"))
+    return kinds.has("string") ? PAYLOAD_FORMS["xml-box"] : PAYLOAD_FORMS.xml;
+  return void 0;
 }
 function plainSchema(schema) {
   if (Array.isArray(schema)) return schema.map(plainSchema);
   if (!schema || typeof schema !== "object") return schema;
   const node = schema;
-  if (Array.isArray(node.anyOf) || node["x-normalization"] !== void 0) {
-    const kinds = payloadKinds(node);
-    const form = ["binary", "xml", "xml-element"].find((kind) => kinds.has(kind));
-    if (form) return PAYLOAD_FORMS[form];
+  if (typeof node["x-normalization"] === "string") {
+    const form = PAYLOAD_FORMS[node["x-normalization"].replace(/-box$/, "")];
+    if (form) return form;
+  }
+  if (Array.isArray(node.anyOf)) {
+    const form = payloadForm(node.anyOf);
+    if (form) return form;
   }
   return Object.fromEntries(Object.entries(node).map(([key, child]) => [key, plainSchema(child)]));
 }
@@ -252,10 +172,9 @@ function discoverOperations(list, filter) {
 }
 
 // src/version.ts
-var VERSION = "0.8.2";
+var VERSION = "0.9.0";
 
 export {
-  errorInFrontendTerms,
   guideTopics,
   guide,
   operationHelp,

@@ -1,6 +1,6 @@
 import { WsHcmApiError } from "./error.js";
 import { HttpTransport } from "./transport.js";
-import type { WebSocketFactory, WebSocketHeartbeatData, WebSocketHeartbeatInput } from "./types.js";
+import type { RequestOptions, WebSocketFactory, WebSocketHeartbeatData, WebSocketHeartbeatInput } from "./types.js";
 declare const ERROR_MESSAGES: {
     readonly WS_UNAVAILABLE: "Соединение WebSocket недоступно: нет webSocketFactory или собственной сессии web.";
     readonly WS_INVALID_INPUT: "Неверные аргументы проверки WebSocket.";
@@ -36,5 +36,5 @@ export declare function assertWebSocketAvailable(factory: WebSocketFactory | und
  * Один ограниченный штатный heartbeat: без payload приложения, тегов LDS, переподключений
  * и гарантий доставки.
  */
-export declare function webSocketHeartbeat(http: HttpTransport, factory: WebSocketFactory | undefined, input?: WebSocketHeartbeatInput): Promise<WebSocketHeartbeatData>;
+export declare function webSocketHeartbeat(http: HttpTransport, factory: WebSocketFactory | undefined, input?: WebSocketHeartbeatInput, options?: RequestOptions): Promise<WebSocketHeartbeatData>;
 export {};

@@ -5,60 +5,40 @@ import {
   HcmServer,
   LOCAL_LIMITS,
   LibraryReader,
+  LogReader,
   SchemaReader,
   ServerFiles,
+  ServerObjects,
   WriteOutcome,
-  XmlDocument,
   boundedInteger,
-  cleanXmlValue,
   describeHcmOperation,
-  hasStructure,
-  identifier,
   inputObject,
-  isSimilarName,
+  isMissingLoadError,
   listHcmOperations,
-  normalizeXmlLineEndings,
+  markMissingObjectMeta,
   operationDefinition,
   operationEffect,
   operationSpec,
   operations,
-  patchSegments,
   permissionHint,
   platformFailure,
-  projectFields,
   queryPage,
-  readServerInfo,
   requiredString,
-  rpcArgument,
-  sameData,
   saveLocalFile,
-  scalar,
-  serverDatabases,
-  similarHint,
-  withRepeated,
-  withRequestSignal,
-  withoutFalseOffset
-} from "./chunk-ECNLDFM4.js";
+  withRequestSignal
+} from "./chunk-2ZKTWVY2.js";
 import {
   NativeGateway,
   freezeRegistry,
   trustedGatewayPort,
   validate
-} from "./chunk-O4SU4I6F.js";
+} from "./chunk-B2YFOVPZ.js";
 import {
   ArgumentError,
   WsHcmApiError,
-  attachCleanupError,
-  buildXml,
-  findXmlNode,
-  isTransportFailure,
   parsePhysicalDocumentId,
-  parseUrl,
-  parseXml,
-  redactCredentials,
-  resolvePhysicalDocumentLocation,
-  validateDbName
-} from "./chunk-LX7NOYWD.js";
+  redactCredentials
+} from "./chunk-4NTTACUS.js";
 
 // src/results.ts
 import { createHash, randomUUID } from "node:crypto";
@@ -133,8 +113,8 @@ var exportFormatError = () => new HcmError(
 function textOf(data) {
   if (typeof data === "string") return data;
   if (data === null || typeof data !== "object" || Array.isArray(data)) return void 0;
-  const text2 = data.text;
-  return typeof text2 === "string" ? text2 : void 0;
+  const text = data.text;
+  return typeof text === "string" ? text : void 0;
 }
 function listOf(data, named, maxItemBytes) {
   if (data === null || typeof data !== "object" || Array.isArray(data)) return void 0;
@@ -212,8 +192,8 @@ async function reading(paths, action) {
     await Promise.all(files.map((file) => file.close()));
   }
 }
-function splitsPair(text2, index) {
-  return /[\uD800-\uDBFF]/.test(text2.charAt(index - 1)) && /[\uDC00-\uDFFF]/.test(text2.charAt(index));
+function splitsPair(text, index) {
+  return /[\uD800-\uDBFF]/.test(text.charAt(index - 1)) && /[\uDC00-\uDFFF]/.test(text.charAt(index));
 }
 var JsonWriter = class {
   constructor(body, index) {
@@ -224,19 +204,19 @@ var JsonWriter = class {
   chars = 0;
   checkpoints = 0;
   pending = "";
-  async append(text2) {
-    for (let offset = 0; offset < text2.length; ) {
+  async append(text) {
+    for (let offset = 0; offset < text.length; ) {
       if (!this.pending) {
         await writeAll(this.index, record(this.chars, this.bytes));
         this.checkpoints++;
       }
-      let length = Math.min(CHUNK_CHARS - this.pending.length, text2.length - offset);
-      if (splitsPair(text2, offset + length)) length--;
+      let length = Math.min(CHUNK_CHARS - this.pending.length, text.length - offset);
+      if (splitsPair(text, offset + length)) length--;
       if (!length) {
         await this.flush();
         continue;
       }
-      const part = text2.slice(offset, offset + length);
+      const part = text.slice(offset, offset + length);
       this.pending += part;
       this.chars += part.length;
       this.bytes += Buffer.byteLength(part);
@@ -871,12 +851,12 @@ ${config.username ?? "anonymous"}`).digest("hex").slice(0, 24);
         jsonChars: writer.chars,
         checkpoints: writer.checkpoints
       });
-      const text2 = textOf(data);
-      if (text2 !== void 0) {
+      const text = textOf(data);
+      if (text !== void 0) {
         const plain = await create(this.payload(id, "text.bin"));
-        metadata.textChars = text2.length;
-        for (let offset = 0; offset < text2.length; offset += CHUNK_CHARS)
-          await writeAll(plain, Buffer.from(text2.slice(offset, offset + CHUNK_CHARS), "utf16le"));
+        metadata.textChars = text.length;
+        for (let offset = 0; offset < text.length; offset += CHUNK_CHARS)
+          await writeAll(plain, Buffer.from(text.slice(offset, offset + CHUNK_CHARS), "utf16le"));
       }
       await Promise.all(files.map((file) => file.close()));
       files.length = 0;
@@ -940,8 +920,8 @@ ${config.username ?? "anonymous"}`).digest("hex").slice(0, 24);
       if (formatValue === "text" && metadata.textChars === void 0) throw exportFormatError();
       const plain = metadata.textChars !== void 0 && formatValue !== "json";
       const total = plain ? metadata.textChars : metadata.jsonChars;
-      const text2 = plain ? await this.plain(id, metadata, offset, limit) : await this.json(id, metadata, offset, limit);
-      return this.textPage(text2, offset, total, limit, plain ? "text" : "json");
+      const text = plain ? await this.plain(id, metadata, offset, limit) : await this.json(id, metadata, offset, limit);
+      return this.textPage(text, offset, total, limit, plain ? "text" : "json");
     } catch (error) {
       if (error instanceof HcmError) throw error;
       if (error.code === "ENOENT") throw notFound();
@@ -1016,13 +996,13 @@ ${config.username ?? "anonymous"}`).digest("hex").slice(0, 24);
     const file = await open(this.payload(id, "text.bin"), "r");
     try {
       const start = Math.max(0, offset - 1);
-      const text2 = (await readExactly(file, start * 2, Math.min(limit + 3, metadata.textChars - start) * 2)).toString("utf16le");
-      if (offset && splitsPair(text2, 1))
+      const text = (await readExactly(file, start * 2, Math.min(limit + 3, metadata.textChars - start) * 2)).toString("utf16le");
+      if (offset && splitsPair(text, 1))
         throw new HcmError(
           "INVALID_OFFSET",
           "offset попадает в середину символа Unicode: нужно брать nextOffset из прошлого ответа."
         );
-      return text2.slice(offset - start);
+      return text.slice(offset - start);
     } finally {
       await file.close();
     }
@@ -1145,490 +1125,19 @@ ${config.username ?? "anonymous"}`).digest("hex").slice(0, 24);
         ...offset + items.length < rows.length ? { nextOffset: offset + items.length } : {}
       };
     }
-    const text2 = typeof data === "string" && format !== "json" ? data : JSON.stringify(data);
-    if (splitsPair(text2, offset))
+    const text = typeof data === "string" && format !== "json" ? data : JSON.stringify(data);
+    if (splitsPair(text, offset))
       throw new HcmError(
         "INVALID_OFFSET",
         "offset попадает в середину символа Unicode: нужно брать nextOffset из прошлого ответа."
       );
     return this.textPage(
-      text2.slice(offset, offset + limit + 1),
+      text.slice(offset, offset + limit + 1),
       offset,
-      text2.length,
+      text.length,
       limit,
       typeof data === "string" && format !== "json" ? "text" : "json"
     );
-  }
-};
-
-// src/logs.ts
-import { createHash as createHash2 } from "node:crypto";
-var LogReadUnavailableError = class extends HcmError {
-  constructor() {
-    super(
-      "LOG_READ_UNAVAILABLE",
-      "Сервер не отдал текст лога и со второй попытки. Несколько секунд после каждой записанной строки он держит файл лога занятым.",
-      "Повторить через несколько секунд. На нагруженном сервере лог за сегодня может не читаться вовсе; логи за прошлые даты читаются в любое время."
-    );
-  }
-};
-var LEVELS = ["normal", "debug", "info", "warning", "error", "critical"];
-var hash = (text2) => createHash2("sha256").update(text2).digest("hex");
-function text(value, label, optional = false) {
-  if (typeof value === "string") return value;
-  if (value !== null && typeof value === "object" && "#text" in value && typeof value["#text"] === "string")
-    return value["#text"];
-  if (optional && value === void 0) return "";
-  throw new HcmError("LOG_REPORT_INVALID", `Отчёт сервера о логах: не читается ${label}.`);
-}
-function date(value, label) {
-  if (value === void 0) return void 0;
-  const source = requiredString(value, label);
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(source) || Number.isNaN(Date.parse(`${source}T00:00:00Z`)) || (/* @__PURE__ */ new Date(`${source}T00:00:00Z`)).toISOString().slice(0, 10) !== source)
-    throw new HcmError("INVALID_LOG_DATE", `${label}: нужна дата в виде ГГГГ-ММ-ДД.`);
-  return source;
-}
-function filename(value) {
-  const source = requiredString(value, "file");
-  if (source.length > 255 || /[\\/\u0000-\u001F\u007F]/.test(source) || !/\.log$/i.test(source) || source === "." || source === "..")
-    throw new HcmError(
-      "INVALID_LOG_FILE",
-      "Нужно имя файла .log или его адрес из logs.list; путь с папками не принимается."
-    );
-  return source;
-}
-function logKind(name) {
-  return name.replace(/\.log$/i, "").replace(/[_-]?\d{4}-\d{2}-\d{2}.*$/, "") || name;
-}
-function decodeFollowCursor(token, expectedFile) {
-  try {
-    if (token.length > 8192 || !/^[A-Za-z0-9_-]+$/.test(token)) throw new Error();
-    const raw = inputObject(JSON.parse(Buffer.from(token, "base64url").toString("utf8")));
-    if (raw.version !== 1 || typeof raw.file !== "string" || typeof raw.fingerprint !== "string" || !/^[0-9a-f]{16}$/.test(raw.fingerprint) || typeof raw.sizeBytes !== "string" || !/^\d+$/.test(raw.sizeBytes) || raw.sizeBytes.length > 20 || !Array.isArray(raw.anchors) || raw.anchors.length > 8 || raw.anchors.some((anchor) => typeof anchor !== "string" || !/^[0-9a-f]{16}$/.test(anchor)))
-      throw new Error();
-    const cursor = raw;
-    if (selectedName(cursor.file) !== selectedName(expectedFile)) throw new Error();
-    return cursor;
-  } catch {
-    throw new HcmError("INVALID_LOG_CURSOR", "cursor неверен или получен для другого файла лога.");
-  }
-}
-function diffEventsAfterCursor(previous, fileName, fingerprintFull, sizeBytes, events) {
-  const hashes = events.map((event) => hash(event.text.replace(/\n+$/, "")).slice(0, 16));
-  const fingerprint = fingerprintFull.slice(0, 16);
-  const size = String(sizeBytes);
-  let start = 0;
-  let resetReason;
-  const changed = !previous || previous.fingerprint !== fingerprint || previous.sizeBytes !== size;
-  if (previous) {
-    if (BigInt(size) < BigInt(previous.sizeBytes)) resetReason = "file-size-decreased";
-    else if (!changed) start = events.length;
-    else {
-      let matched = -1;
-      let ambiguous = false;
-      for (const anchor of [...previous.anchors].reverse()) {
-        const first = hashes.indexOf(anchor);
-        if (first < 0) continue;
-        if (first !== hashes.lastIndexOf(anchor)) {
-          ambiguous = true;
-          continue;
-        }
-        matched = first;
-        break;
-      }
-      if (matched >= 0) start = matched + 1;
-      else resetReason = ambiguous ? "ambiguous-overlap" : "overlap-not-found";
-    }
-  }
-  const encodedCursor = buildLogFollowCursorWithAnchors(
-    fileName,
-    fingerprintFull,
-    size,
-    hashes.slice(-8)
-  );
-  return {
-    events: events.slice(start),
-    cursor: encodedCursor,
-    changed,
-    gapPossible: !!resetReason,
-    ...resetReason === void 0 ? {} : { resetReason }
-  };
-}
-function sliceEventsAfterCursorToken(cursorToken, fileName, fingerprintFull, sizeBytes, events) {
-  if (!canBuildFollowCursor(fileName, fingerprintFull, sizeBytes)) return void 0;
-  try {
-    const previous = decodeFollowCursor(cursorToken, fileName);
-    return diffEventsAfterCursor(previous, fileName, fingerprintFull, sizeBytes, events);
-  } catch {
-    return void 0;
-  }
-}
-function canBuildFollowCursor(fileName, fingerprint, sizeBytes) {
-  const shortFp = fingerprint.slice(0, 16).toLowerCase();
-  const size = String(sizeBytes);
-  if (!/^[0-9a-f]{16}$/.test(shortFp) || !/^\d+$/.test(size) || size.length > 20) return void 0;
-  try {
-    return { canonical: canonicalUrl(selectedName(fileName)), shortFp, size };
-  } catch {
-    return void 0;
-  }
-}
-function buildLogFollowCursorWithAnchors(fileName, fingerprint, sizeBytes, anchors) {
-  const meta = canBuildFollowCursor(fileName, fingerprint, sizeBytes);
-  if (!meta) return void 0;
-  const cursor = {
-    version: 1,
-    file: meta.canonical,
-    fingerprint: meta.shortFp,
-    sizeBytes: meta.size,
-    anchors: [...anchors]
-  };
-  return Buffer.from(JSON.stringify(cursor)).toString("base64url");
-}
-function buildLogFollowCursor(fileName, fingerprint, sizeBytes, events) {
-  const anchors = events.slice(-8).map((event) => hash(event.text.replace(/\n+$/, "")).slice(0, 16));
-  return buildLogFollowCursorWithAnchors(fileName, fingerprint, sizeBytes, anchors);
-}
-function canonicalUrl(name) {
-  return `x-local://Logs/${encodeURIComponent(name)}`;
-}
-function selectedName(value) {
-  const source = requiredString(value, "file");
-  if (!source.includes("://")) return filename(source);
-  let url;
-  let name;
-  try {
-    url = new URL(source);
-    name = decodeURIComponent(url.pathname.slice(1));
-  } catch {
-    throw new HcmError("INVALID_LOG_FILE", "Адрес лога записан неверно.");
-  }
-  if (url.protocol !== "x-local:" || url.hostname.toLowerCase() !== "logs" || url.username || url.password || url.port || url.search || url.hash)
-    throw new HcmError(
-      "INVALID_LOG_FILE",
-      "Читаются только логи из папки Logs сервера: адрес вида x-local://Logs/имя.log."
-    );
-  return filename(name);
-}
-function parseLogReport(source) {
-  const parsed = parseXml(source);
-  if (Object.keys(parsed).length !== 1 || !Object.hasOwn(parsed, "data"))
-    throw new HcmError("LOG_REPORT_INVALID", "Сервер вернул отчёт о логах в неожиданном виде.");
-  const data = parsed.data;
-  if (data === "") return [];
-  const container = inputObject(data, "отчёт о логах").rs;
-  if (container === void 0 || container === "") return [];
-  const raw = inputObject(container, "строки отчёта о логах").r;
-  const rows = raw === void 0 ? [] : Array.isArray(raw) ? raw : [raw];
-  if (rows.length > 1e4)
-    throw new HcmError("LOG_REPORT_TOO_LARGE", "В отчёте сервера о логах больше 10000 строк.");
-  const names = /* @__PURE__ */ new Set();
-  return rows.map((value) => {
-    const rawCells = inputObject(
-      inputObject(value, "строка отчёта о логах").cs,
-      "ячейки строки отчёта о логах"
-    ).c;
-    if (!Array.isArray(rawCells) || rawCells.length < 7)
-      throw new HcmError(
-        "LOG_REPORT_INVALID",
-        "В строке отчёта сервера о логах меньше семи ячеек."
-      );
-    const cells = rawCells.map(
-      (cell) => cell === "" ? {} : inputObject(cell, "ячейка отчёта о логах")
-    );
-    const name = filename(text(cells[2].t, "имя файла"));
-    const reportedUrl = text(cells[6].t, "адрес файла");
-    if (selectedName(reportedUrl) !== name)
-      throw new HcmError(
-        "LOG_REPORT_INVALID",
-        "В отчёте сервера о логах адрес файла не совпадает с его именем."
-      );
-    if (names.has(name))
-      throw new HcmError("LOG_REPORT_INVALID", "В отчёте сервера о логах имя файла повторяется.");
-    names.add(name);
-    const sizeBytes = text(cells[3].r ?? cells[3].t, "размер файла");
-    if (!/^\d{1,20}$/.test(sizeBytes) || BigInt(sizeBytes) > 0xffffffffffffffffn)
-      throw new HcmError(
-        "LOG_REPORT_INVALID",
-        "В отчёте сервера о логах размер файла — не целое неотрицательное число."
-      );
-    const dateLabel = text(cells[1].t, "дата", true);
-    const dateFromName = /(?:^|[_-])(\d{4}-\d{2}-\d{2})(?:\D|$)/.exec(name)?.[1];
-    const labelMatch = /^(\d{2})\.(\d{2})\.(\d{4})$/.exec(dateLabel);
-    const dateHint = dateFromName ?? (labelMatch ? `${labelMatch[3]}-${labelMatch[2]}-${labelMatch[1]}` : void 0);
-    const rawDateSeconds = text(cells[1].r, "дата в секундах", true);
-    return {
-      name,
-      url: canonicalUrl(name),
-      title: text(cells[0].t, "заголовок", true),
-      type: logKind(name),
-      sizeBytes,
-      dateLabel,
-      ...dateHint === void 0 ? {} : { dateHint },
-      ...rawDateSeconds === "" ? {} : { rawDateSeconds },
-      redFlag: text(cells[5].t, "признак redFlag", true) === "true"
-    };
-  });
-}
-var ERROR_WORDS = /\b(?:error|exception|failed|denied|invalid)\b|not defined|not found|not allowed|unknown object property|unknown method|unregistered|wrong number of arguments|already declared|(?:^|\s)major:|ошибк|не найден|не удалось|исключени|недопустим|отказано|запрещ[её]н|уже открыт|невозможно/i;
-function severity(message) {
-  if (/\b(?:critical|fatal)\b|критическ/i.test(message)) return "critical";
-  if (ERROR_WORDS.test(message)) return "error";
-  if (/\b(?:warning|warn)\b|предупрежд/i.test(message)) return "warning";
-  if (/\b(?:debug|trace)\b/i.test(message)) return "debug";
-  if (/\b(?:info|information|inform)\b/i.test(message)) return "info";
-  return "normal";
-}
-function parseLogEvents(source, dateHint, partialBeginning = false) {
-  const lines = source.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n").split("\n");
-  if (lines.at(-1) === "") lines.pop();
-  const events = [];
-  for (const [index, line] of lines.entries()) {
-    const match = /^\s{0,3}((?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:[.,]\d+)?)(?:\s+(.*)|$)/.exec(line);
-    if (match || !events.length && line !== "") {
-      let message = match?.[2] ?? line;
-      const context = /^\[([^\]]+)\]\s*/.exec(message);
-      if (context) message = message.slice(context[0].length);
-      events.push({
-        sequence: events.length + 1,
-        ...match?.[1] === void 0 ? {} : { time: match[1] },
-        ...dateHint === void 0 ? {} : { dateHint },
-        ...context?.[1] === void 0 ? {} : { context: context[1] },
-        message,
-        lines: [line],
-        lineStart: index + 1,
-        lineEnd: index + 1,
-        ...!events.length && partialBeginning ? { partialBeginning: true } : {}
-      });
-    } else if (events.length) {
-      const last = events.at(-1);
-      last.lines.push(line);
-      last.lineEnd = index + 1;
-    }
-  }
-  return events.map(({ lines: lines2, ...event }) => ({
-    ...event,
-    level: severity([event.message, ...lines2.slice(1)].join("\n")),
-    text: lines2.join("\n")
-  }));
-}
-function rpcString(value) {
-  const result = inputObject(value, "ответ функции сервера");
-  if (result.valueType !== "string" || typeof result.lexicalValue !== "string")
-    throw new HcmError("LOG_RESPONSE_INVALID", "Функция сервера вернула не строку.");
-  return result.lexicalValue;
-}
-function maxLogTailBytes(maxResponseBytes) {
-  return Math.max(1, Math.floor((maxResponseBytes - 512) / 6));
-}
-var LogReader = class {
-  constructor(gateway, options) {
-    this.gateway = gateway;
-    this.busyMs = options.logBusyMs ?? 5500;
-    if (!Number.isSafeInteger(options.maxResponseBytes) || options.maxResponseBytes < 1024)
-      throw new HcmError("INVALID_ARGUMENT", "maxResponseBytes: нужно целое число не меньше 1024.");
-    this.maxTailBytes = maxLogTailBytes(options.maxResponseBytes);
-  }
-  maxTailBytes;
-  busyMs;
-  busyUntil = 0;
-  /**
-   * Сервер держит файл лога за собой около пяти секунд после записи в него строки
-   * (замер на 2025.1.1333 и 2025.2.1535) и всё это время отказывает в чтении. Владелец
-   * отмечает запрос, который сервер только что отклонил, потому что в лог пишется именно отказ.
-   */
-  serverWroteLog() {
-    this.busyUntil = Date.now() + this.busyMs;
-  }
-  async whileBusy() {
-    const wait = this.busyUntil - Date.now();
-    if (wait > 0) await new Promise((resolve2) => setTimeout(resolve2, wait));
-  }
-  async allFiles() {
-    const params = "<func_params><server_log_report><type_id>all</type_id><show_alert>false</show_alert></server_log_report></func_params>";
-    const response = await this.gateway.call("native.rpc.call", {
-      target: "tools_report.server_log_report",
-      args: [rpcArgument(encodeURIComponent(params))]
-    });
-    return parseLogReport(rpcString(response));
-  }
-  async list(input2 = {}) {
-    const start = date(input2.startDate, "startDate");
-    const end = date(input2.endDate, "endDate");
-    if (start && end && start > end)
-      throw new HcmError("INVALID_LOG_DATE", "startDate позже endDate.");
-    const offset = boundedInteger(input2.offset, 0, Number.MAX_SAFE_INTEGER, "offset");
-    const limit = boundedInteger(input2.limit, 30, 1e3, "limit");
-    if (!limit) throw new HcmError("INVALID_ARGUMENT", "limit: нужно число больше нуля.");
-    const type = input2.type === void 0 ? void 0 : requiredString(input2.type, "type");
-    const filter = input2.nameContains === void 0 ? void 0 : requiredString(input2.nameContains, "nameContains").toLowerCase();
-    const files = (await this.allFiles()).filter(
-      (file) => (!type || file.type === type) && (!filter || file.name.toLowerCase().includes(filter)) && (!start || file.dateHint !== void 0 && file.dateHint >= start) && (!end || file.dateHint !== void 0 && file.dateHint <= end)
-    ).sort(
-      (left, right) => (right.dateHint ?? "").localeCompare(left.dateHint ?? "") || left.name.localeCompare(right.name)
-    );
-    return {
-      files: files.slice(offset, offset + limit),
-      total: files.length,
-      ...offset + limit < files.length ? { nextOffset: offset + limit } : {},
-      dateSemantics: "server calendar date; timezone unspecified"
-    };
-  }
-  async read(input2) {
-    const name = selectedName(input2.file);
-    if (input2.full !== void 0 && typeof input2.full !== "boolean")
-      throw new HcmError("INVALID_ARGUMENT", "full: нужно true или false.");
-    if (input2.full && input2.tailBytes !== void 0)
-      throw new HcmError("INVALID_ARGUMENT", "Нужно указать full или tailBytes, но не оба.");
-    const tailBytes = boundedInteger(
-      input2.tailBytes,
-      Math.min(524288, this.maxTailBytes),
-      this.maxTailBytes,
-      "tailBytes"
-    );
-    if (!tailBytes) throw new HcmError("INVALID_ARGUMENT", "tailBytes: нужно число больше нуля.");
-    const refused = (error) => error instanceof WsHcmApiError && error.kind === "soap-fault" && error.status === 500 && error.operation === "CallMethod" && error.requestSent !== false && !isTransportFailure(error);
-    const attempt = async (retry) => {
-      const locate = async () => {
-        const files2 = await this.allFiles();
-        const found = files2.find((item) => item.name === name);
-        if (!found)
-          throw new HcmError(
-            "LOG_NOT_FOUND",
-            "Такого файла нет среди логов сервера.",
-            "Имена файлов показывает logs.list. Файлы вне списка логов не читаются."
-          );
-        return { files: files2, file: found };
-      };
-      let { files, file: file2 } = await locate();
-      const isArchived = file2.dateHint !== void 0 && files.some(
-        (other) => other.type === file2.type && other.dateHint !== void 0 && other.dateHint > file2.dateHint
-      );
-      if (!retry && !isArchived && this.busyUntil > Date.now()) {
-        await this.whileBusy();
-        ({ file: file2 } = await locate());
-      }
-      const sizeBefore2 = BigInt(file2.sizeBytes);
-      if (input2.full && sizeBefore2 > BigInt(this.maxTailBytes))
-        throw new HcmError(
-          "LOG_TOO_LARGE",
-          "Лог целиком не помещается в предел чтения подключения.",
-          "Нужно прочитать конец файла (tailBytes) или увеличить maxResponseBytes подключения."
-        );
-      const effectiveTailBytes2 = Number(
-        input2.full || sizeBefore2 < BigInt(tailBytes) ? sizeBefore2 : BigInt(tailBytes)
-      );
-      try {
-        const response2 = await this.gateway.call("native.rpc.call", {
-          target: "tools.load_url_data_server",
-          args: [rpcArgument(file2.url), rpcArgument(effectiveTailBytes2)]
-        });
-        return { file: file2, sizeBefore: sizeBefore2, effectiveTailBytes: effectiveTailBytes2, response: response2 };
-      } catch (error) {
-        if (!refused(error)) throw error;
-        return { refusal: error };
-      }
-    };
-    let read = await attempt(false);
-    if ("refusal" in read) {
-      const first = read.refusal;
-      this.serverWroteLog();
-      await this.whileBusy();
-      read = await attempt(true);
-      if ("refusal" in read) {
-        const unavailable = new LogReadUnavailableError();
-        for (const error of [first, read.refusal])
-          if (error.cleanupError !== void 0) attachCleanupError(unavailable, error.cleanupError);
-        throw unavailable;
-      }
-    }
-    const { file, sizeBefore, effectiveTailBytes, response } = read;
-    const returned = rpcString(response);
-    const notice = /^Показано последние (\d+) байт файла\. Для просмотра всего файла его нужно сохранить\.\r?\n/.exec(
-      returned
-    );
-    if (notice && notice[1] !== String(effectiveTailBytes))
-      throw new HcmError(
-        "LOG_RESPONSE_INVALID",
-        "Сервер сообщил не тот размер прочитанного конца файла, который был запрошен."
-      );
-    const after = (await this.allFiles()).find((item) => item.name === name);
-    if (!after || BigInt(after.sizeBytes) < sizeBefore || sizeBefore === 0n && BigInt(after.sizeBytes) !== 0n || input2.full && BigInt(after.sizeBytes) !== sizeBefore || (input2.full || sizeBefore === 0n) && (file.rawDateSeconds !== after.rawDateSeconds || file.dateHint !== after.dateHint || file.dateLabel !== after.dateLabel) || !notice)
-      throw new HcmError(
-        "LOG_CHANGED",
-        "Лог изменился или исчез, пока читался.",
-        "Чтение нужно повторить: прочитанный текст отброшен. Список файлов покажет logs.list."
-      );
-    const body = returned.slice(notice[0].length);
-    if (effectiveTailBytes === 0 && body !== "")
-      throw new HcmError("LOG_RESPONSE_INVALID", "Сервер вернул текст, хотя файл лога пуст.");
-    return {
-      file: after,
-      text: body,
-      requestedMode: input2.full ? "full" : "tail",
-      ...input2.full ? {} : { requestedTailBytes: tailBytes },
-      effectiveTailBytes,
-      sizeBytesBefore: file.sizeBytes,
-      sizeBytesAfter: after.sizeBytes,
-      serverTailNotice: true,
-      truncated: sizeBefore > BigInt(effectiveTailBytes) || BigInt(after.sizeBytes) > BigInt(effectiveTailBytes),
-      returnedChars: body.length,
-      fingerprint: hash(body)
-    };
-  }
-  async search(input2) {
-    if (input2.level !== void 0 && !LEVELS.includes(input2.level))
-      throw new HcmError(
-        "INVALID_LOG_LEVEL",
-        "level: нужно одно из normal, debug, info, warning, error, critical."
-      );
-    const offset = boundedInteger(input2.offset, 0, Number.MAX_SAFE_INTEGER, "offset");
-    const limit = boundedInteger(input2.limit, 100, 1e3, "limit");
-    if (!limit) throw new HcmError("INVALID_ARGUMENT", "limit: нужно число больше нуля.");
-    const query = input2.text === void 0 ? void 0 : requiredString(input2.text, "text").toLowerCase();
-    const context = input2.context === void 0 ? void 0 : requiredString(input2.context, "context").toLowerCase();
-    const read = await this.read(input2);
-    if (input2.expectedFingerprint !== void 0 && input2.expectedFingerprint !== read.fingerprint)
-      throw new HcmError(
-        "LOG_CHANGED",
-        "Лог изменился между страницами поиска.",
-        "Поиск нужно начать с первой страницы и дальше передавать fingerprint из нового ответа."
-      );
-    const all = parseLogEvents(read.text, read.file.dateHint, read.truncated);
-    const events = all.filter(
-      (event) => (!input2.level || event.level === input2.level) && (!query || event.text.toLowerCase().includes(query)) && (!context || event.context?.toLowerCase().includes(context))
-    );
-    if (input2.newestFirst === true) events.reverse();
-    return {
-      file: read.file,
-      events: events.slice(offset, offset + limit),
-      totalEvents: all.length,
-      matches: events.length,
-      fingerprint: read.fingerprint,
-      truncated: read.truncated,
-      ...offset + limit < events.length ? { nextOffset: offset + limit } : {}
-    };
-  }
-  async follow(input2) {
-    const previous = input2.cursor === void 0 ? void 0 : decodeFollowCursor(input2.cursor, input2.file);
-    const read = await this.read(input2);
-    const events = parseLogEvents(read.text, read.file.dateHint, read.truncated);
-    const diff = diffEventsAfterCursor(
-      previous,
-      read.file.url,
-      read.fingerprint,
-      read.file.sizeBytes,
-      events
-    );
-    return {
-      file: read.file,
-      events: diff.events,
-      cursor: diff.cursor,
-      changed: diff.changed,
-      gapPossible: diff.gapPossible,
-      windowTruncated: read.truncated,
-      ...diff.resetReason === void 0 ? {} : { resetReason: diff.resetReason }
-    };
   }
 };
 
@@ -1778,713 +1287,11 @@ var RpcCatalog = class {
       allowed,
       ...serverOnly ? {
         serverOnly,
-        note: `С клиента функция не вызывается (нет ALLOW-CALL-FROM-CLIENT). Вызывать её нужно из кода на сервере: ${id}(…).`
+        note: `С клиента функция не вызывается (нет ALLOW-CALL-FROM-CLIENT="1"). Вызывать её нужно из кода на сервере: ${id}(…).`
       } : {},
       ...metadata,
       ...code
     });
-  }
-};
-
-// src/objects.ts
-import { randomUUID as randomUUID2 } from "node:crypto";
-import { appendFile, mkdir as mkdir2, rename as rename2, stat as stat2 } from "node:fs/promises";
-import { join as join2 } from "node:path";
-
-// src/verification.ts
-var shown = (value) => value === void 0 ? null : typeof value === "string" ? value.length > 200 ? `${value.slice(0, 200)}…` : value : Array.isArray(value) ? `[список: ${value.length}]` : value !== null && typeof value === "object" ? "{структура}" : value;
-function record2(value) {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-function bool(value) {
-  if (value === true || value === "true" || value === "1" || value === 1) return true;
-  if (value === false || value === "false" || value === "0" || value === 0) return false;
-  return void 0;
-}
-var DATE = /^(\d{4}-\d{2}-\d{2})(?:T(\d{2}:\d{2})(?::(\d{2})(?:\.\d+)?)?)?(?:Z|[+-]\d{2}:\d{2})?$/;
-function serverDate(value) {
-  const match = typeof value === "string" ? DATE.exec(value) : null;
-  return match ? `${match[1]}T${match[2] ?? "00:00"}:${match[3] ?? "00"}` : void 0;
-}
-function isServerDate(value) {
-  return DATE.test(value);
-}
-function equivalent(expected, actual, path, fields, prior, inCollection = false, differences = [], normalizeEol = true) {
-  const differ = () => {
-    if (differences.length < 5)
-      differences.push({ path, requested: shown(expected), actual: shown(actual) });
-    return false;
-  };
-  const field = fields.get(path.replace(/\[\d+\]/g, ""));
-  const child = (key) => prior?.[key];
-  const hasAttrs = record2(prior) && Object.keys(prior).some((key) => key.startsWith("@_"));
-  const text2 = record2(prior) && /\S/.test(String(prior["#text"] ?? ""));
-  if (!hasAttrs && !text2 && record2(prior) && typeof expected === "string" && expected.trim() === "")
-    expected = "";
-  if (field?.multiple === true && !inCollection) {
-    const left = expected === void 0 || expected === "" ? [] : Array.isArray(expected) ? expected : [expected];
-    const right = actual === void 0 || actual === "" ? [] : Array.isArray(actual) ? actual : [actual];
-    if (left.length !== right.length) return differ();
-    return left.every(
-      (item, index) => equivalent(
-        item,
-        right[index],
-        `${path}[${index}]`,
-        fields,
-        child(index) ?? prior,
-        true,
-        differences
-      )
-    );
-  }
-  if (Array.isArray(expected)) {
-    if (!Array.isArray(actual) || expected.length !== actual.length) return differ();
-    return expected.every(
-      (item, i) => equivalent(item, actual[i], `${path}[${i}]`, fields, child(i), false, differences)
-    );
-  }
-  if (record2(expected)) {
-    const received = !hasAttrs && !text2 && (actual == null || actual === "") ? {} : actual;
-    if (!record2(received)) return differ();
-    return Object.entries(expected).every(
-      ([key, value]) => equivalent(value, received[key], `${path}.${key}`, fields, child(key), false, differences)
-    );
-  }
-  if (expected === void 0 || expected === "" || expected === null)
-    return actual === void 0 || actual === "" || actual === null || differ();
-  if (actual !== null && typeof actual === "object") return differ();
-  if (field?.type === "bool")
-    return bool(expected) !== void 0 && bool(expected) === bool(actual) || differ();
-  if (field?.type === "integer" && /^(?:-?\d+|0x[0-9a-f]+)$/i.test(String(expected)) && /^(?:-?\d+|0x[0-9a-f]+)$/i.test(String(actual)))
-    return BigInt(String(expected)) === BigInt(String(actual)) || differ();
-  const date2 = serverDate(expected);
-  if (date2 !== void 0 && date2 === serverDate(actual)) return true;
-  if (normalizeEol && (field?.type === void 0 || field.type === "" || field.type === "string") && normalizeXmlLineEndings(String(expected)) === normalizeXmlLineEndings(String(actual)))
-    return true;
-  return String(expected) === String(actual) || differ();
-}
-function xmlRoot(source) {
-  const entry = Object.entries(parseXml(source)).find(
-    ([key]) => !key.startsWith("?") && !key.startsWith("#")
-  );
-  return record2(entry?.[1]) ? entry[1] : {};
-}
-function verifyFields(expected, actual, descriptors, names = Object.keys(expected), original) {
-  const reference = original ? xmlRoot(original) : expected;
-  const fields = /* @__PURE__ */ new Map();
-  if (Array.isArray(descriptors)) {
-    for (const field of descriptors)
-      if (record2(field) && typeof field.path === "string") fields.set(field.path, field);
-  }
-  const differences = [];
-  const mismatches = [...new Set(names)].filter(
-    (name) => !equivalent(expected[name], actual[name], name, fields, reference[name], false, differences)
-  );
-  if (mismatches.length)
-    throw new HcmError(
-      "READ_BACK_MISMATCH",
-      "Документ сохранён, но поля из details.fields не приняли запрошенные значения.",
-      "Что не совпало — в details.differences. Остальные поля запроса сохранены: заново объект не создавать. Обычная причина: сервер переписывает значение или внутри структуры нет такого поля; поля показывает schema.get.",
-      { fields: mismatches, differences }
-    );
-}
-function verifyRemovals(expected, actual, changes, descriptors) {
-  const collect = (data, path, allowNormalizedKey) => {
-    let nodes = [data];
-    let fieldPath = "";
-    for (const match of patchSegments(path)) {
-      fieldPath += `${fieldPath ? "." : ""}${match[1]}`;
-      const next = [];
-      for (const node of nodes) {
-        const value = record2(node) ? node[match[1]] : void 0;
-        if (match[3] !== void 0) {
-          const keyPath = `${fieldPath}.${match[3]}`;
-          const field = Array.isArray(descriptors) ? descriptors.find((item) => record2(item) && item.path === keyPath) : void 0;
-          const items = Array.isArray(value) ? value : value === void 0 ? [] : [value];
-          const matchByKey = (normalizeEol) => items.filter(
-            (item) => record2(item) && equivalent(
-              match[4],
-              item[match[3]],
-              keyPath,
-              /* @__PURE__ */ new Map([[keyPath, field]]),
-              void 0,
-              false,
-              [],
-              normalizeEol
-            )
-          );
-          const exact = matchByKey(false);
-          const chosen = exact.length > 0 || !allowNormalizedKey ? exact : matchByKey(true);
-          next.push(...chosen);
-        } else if (match[2] !== void 0) {
-          const picked = Array.isArray(value) ? value[Number(match[2])] : Number(match[2]) === 0 ? value : void 0;
-          if (picked !== void 0) next.push(picked);
-        } else if (value !== void 0) {
-          next.push(value);
-        }
-      }
-      nodes = next;
-      if (nodes.length === 0) break;
-    }
-    return nodes;
-  };
-  const nonEmpty = (values) => values.filter((value) => value !== void 0 && value !== "" && value !== null);
-  for (const raw of changes) {
-    if (!record2(raw) || raw.op !== "remove" || typeof raw.path !== "string" || patchSegments(raw.path).at(-1)[2] !== void 0)
-      continue;
-    if (collect(expected, raw.path, false).length > 0) continue;
-    const exactActual = nonEmpty(collect(actual, raw.path, false));
-    const leftBehind = exactActual.length > 0 || nonEmpty(collect(actual, raw.path, true)).length > nonEmpty(collect(expected, raw.path, true)).length;
-    if (leftBehind)
-      throw new HcmError(
-        "READ_BACK_MISMATCH",
-        "Поле, которое нужно было удалить, осталось в документе.",
-        "До повтора проверить, не задаёт ли форма этому полю значение по умолчанию.",
-        { fields: [raw.path] }
-      );
-  }
-}
-
-// src/objects.ts
-function isBinary(value) {
-  return !!value && typeof value === "object" && "kind" in value && value.kind === "binary" && "bytes" in value && value.bytes instanceof Uint8Array;
-}
-function documentText(bytes) {
-  try {
-    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-  } catch {
-    throw new HcmError("INVALID_XML", "XML документа — не текст UTF-8.");
-  }
-}
-function patchInput(patch, remove, resave = false) {
-  if (remove === void 0) {
-    if (patch === void 0) {
-      if (resave) return [];
-      throw new HcmError("INVALID_ARGUMENT", "Нужно указать patch, remove или оба.");
-    }
-    return patch;
-  }
-  if (!Array.isArray(remove) || remove.some((path) => typeof path !== "string"))
-    throw new HcmError("INVALID_ARGUMENT", "remove: нужен список путей.");
-  const set = Array.isArray(patch) ? patch : Object.entries(inputObject(patch ?? {}, "patch")).map(([path, value]) => ({
-    op: "set",
-    path,
-    value
-  }));
-  return [...set, ...remove.map((path) => ({ op: "remove", path }))];
-}
-var ServerObjects = class {
-  constructor(server, schema, journalFile) {
-    this.server = server;
-    this.schema = schema;
-    this.journalFile = journalFile;
-  }
-  /** Один объект по id или url, как отвечает objects.get. */
-  async get(args) {
-    const loaded = await this.load(args);
-    const snapshot = loaded.document.snapshot();
-    const data = withoutFalseOffset(projectFields(snapshot.data, args.fields));
-    const absent = Array.isArray(args.fields) ? args.fields.filter((field) => !Object.hasOwn(data, field)) : [];
-    const shape = absent.length || hasStructure(data) ? await this.schema.documentShape(snapshot.type, snapshot.formUrl).catch(() => void 0) : void 0;
-    const row = await this.catalogRow(snapshot.type, loaded.url, loaded.id, absent);
-    const unknownFields = shape?.fields.size ? absent.filter((field) => !shape.fields.has(field) && !row.known.has(field)) : [];
-    const emptyFields = shape?.fields.size ? absent.filter(
-      (field) => !unknownFields.includes(field) && !Object.hasOwn(row.values, field)
-    ) : [];
-    return {
-      ...loaded.id === void 0 ? {} : { id: loaded.id },
-      type: snapshot.type,
-      url: loaded.url,
-      data: shape ? withRepeated(data, shape.repeated) : data,
-      ...Object.keys(row.values).length ? { fromCatalog: row.values } : {},
-      ...emptyFields.length ? { emptyFields } : {},
-      ...unknownFields.length ? { unknownFields } : {},
-      fingerprint: snapshot.fingerprint,
-      ...snapshot.formUrl === void 0 ? {} : { formUrl: snapshot.formUrl }
-    };
-  }
-  async resolveDbName(dbName, info) {
-    if (dbName !== void 0) return validateDbName(requiredString(dbName, "dbName"), "dbName");
-    const appInfo = info ?? await this.server.applicationInfo().catch(() => void 0);
-    return typeof appInfo?.default_db_name === "string" && appInfo.default_db_name ? validateDbName(appInfo.default_db_name, "default_db_name") : "wt_data";
-  }
-  async load(args) {
-    const explicitDb = args.dbName === void 0 ? void 0 : validateDbName(requiredString(args.dbName, "dbName"), "dbName");
-    if (args.url !== void 0 && explicitDb !== void 0)
-      throw new HcmError(
-        "INVALID_ARGUMENT",
-        "dbName не задаётся вместе с url: адрес уже называет базу."
-      );
-    let requested;
-    let url;
-    if (args.url !== void 0) {
-      requested = args.id === void 0 ? void 0 : resolvePhysicalDocumentLocation(requiredString(args.id, "id"));
-      url = requiredString(args.url, "url");
-    } else {
-      const idLexeme = requiredString(args.id, "id");
-      resolvePhysicalDocumentLocation(idLexeme);
-      const dbName = await this.resolveDbName(explicitDb);
-      requested = resolvePhysicalDocumentLocation(idLexeme, dbName);
-      url = requested.url;
-    }
-    const response = await this.server.call("native.lds.loadDoc", {
-      url,
-      useBinaryResponse: true
-    });
-    let document;
-    try {
-      document = XmlDocument.parse(
-        isBinary(response) ? documentText(response.bytes) : buildXml(findXmlNode(response, "Data"))
-      );
-    } catch (error) {
-      if (args.url === void 0 || !(error instanceof HcmError)) throw error;
-      throw new HcmError(
-        error.code,
-        error.message,
-        "Если по адресу не документ объекта: файл читает files.read, поля формы — schema.get с url."
-      );
-    }
-    const snapshot = document.snapshot();
-    const documentId = typeof snapshot.data.id === "string" && snapshot.data.id !== "" ? snapshot.data.id : void 0;
-    const id = documentId ?? parsePhysicalDocumentId(url);
-    if (requested) {
-      if (id === void 0)
-        throw new HcmError(
-          "TARGET_MISMATCH",
-          "В документе нет ID, и адрес его не называет: сверить его с id нечем.",
-          "Нужно передать что-то одно: id или url."
-        );
-      if (BigInt(resolvePhysicalDocumentLocation(id).objectId) !== BigInt(requested.objectId))
-        throw new HcmError(
-          "TARGET_MISMATCH",
-          `${documentId === void 0 ? "Адрес документа" : "Прочитанный документ"} — объекта ${id}, а не того, что в id.`,
-          args.url === void 0 ? void 0 : "Нужно передать id и url одного объекта или что-то одно."
-        );
-    }
-    if (args.type !== void 0 && snapshot.type !== identifier(args.type, "type"))
-      throw new HcmError(
-        "TYPE_MISMATCH",
-        `Тип объекта — ${snapshot.type}, а не ${String(args.type)}.`,
-        void 0,
-        { actualType: snapshot.type }
-      );
-    return { document, url, id };
-  }
-  async journal(entry) {
-    const { directory, maxBytes } = this.journalFile;
-    const path = join2(directory, "mutations.jsonl");
-    await mkdir2(directory, { recursive: true });
-    if (maxBytes && ((await stat2(path).catch(() => void 0))?.size ?? 0) > maxBytes)
-      await rename2(path, join2(directory, "mutations.1.jsonl")).catch(() => {
-      });
-    await appendFile(path, `${JSON.stringify({ at: (/* @__PURE__ */ new Date()).toISOString(), ...entry })}
-`, {
-      encoding: "utf8",
-      mode: 384
-    });
-  }
-  async resolveCatalog(type, documentUrl) {
-    const info = await this.server.applicationInfo();
-    let dbName = typeof info.default_db_name === "string" ? info.default_db_name : void 0;
-    const url = documentUrl ? parseUrl(documentUrl) : null;
-    if (url?.protocol === "x-local:") dbName = url.hostname;
-    const catalogs = serverDatabases(info).find((db) => db.id === dbName)?.catalogs ?? [];
-    const named = (value, objectType, id) => value.object_type === objectType && typeof value.id === "string" && (id === void 0 || value.id === id);
-    let matches = catalogs.filter((value) => named(value, type));
-    if (!matches.length) matches = catalogs.filter((value) => named(value, "", `${type}s`));
-    return matches.length === 1 ? identifier(inputObject(matches[0]).id, "catalog") : void 0;
-  }
-  /**
-   * Значения названных полей в строке каталога объекта. В `known` — имена, которые являются
-   * полями каталога, есть у строки значение для них или нет.
-   */
-  async catalogRow(type, url, id, names) {
-    const none = { values: {}, known: /* @__PURE__ */ new Set() };
-    if (!names.length || id === void 0) return none;
-    try {
-      const catalog = await this.resolveCatalog(type, url);
-      if (!catalog) return none;
-      const shape = await this.schema.catalogShape({ catalog });
-      const known = new Set(names.filter((name) => shape?.fields.has(name)));
-      if (!known.size) return none;
-      const response = await this.server.read("native.lds.xQuery", {
-        query: `for $elem in ${catalog} where $elem/id = ${resolvePhysicalDocumentLocation(id).objectId} return $elem`,
-        maxCount: 1,
-        expectToReadAll: false
-      });
-      const [item] = queryPage(response, 0, 1, [...known], false).items;
-      const values = Object.fromEntries(
-        Object.entries(withoutFalseOffset(item ?? {})).filter(
-          ([name]) => known.has(name)
-        )
-      );
-      return { values, known };
-    } catch {
-      return none;
-    }
-  }
-  async catalogHasId(catalog, id) {
-    const lexicalId = resolvePhysicalDocumentLocation(id).objectId;
-    const response = await this.server.read("native.lds.xQuery", {
-      query: `for $elem in ${catalog} where $elem/id = ${lexicalId} return $elem`,
-      maxCount: 2,
-      expectToReadAll: false
-    });
-    const data = cleanXmlValue(findXmlNode(response, "Data"));
-    return data !== null && typeof data === "object" && Object.values(data).some((value) => Array.isArray(value) ? value.length > 0 : value !== "");
-  }
-  /**
-   * Чего сервер не сохранит, отклоняется до записи: поле, которого нет у типа, выпадает из
-   * сохранённого документа, как и значение поля, которое сервер вычисляет сам, а дата, которую
-   * сервер не может прочитать, сохраняется другим значением. Ответ — поля, которые сервер
-   * заполняет при сохранении сам, с полем, из которого их стоит менять, если оно угадывается.
-   */
-  async requireFields(type, formUrl, entries, givenShape) {
-    const filled = /* @__PURE__ */ new Map();
-    const shape = givenShape ?? await this.schema.documentShape(type, formUrl).catch(() => void 0);
-    if (!shape) return filled;
-    const unknownSet = /* @__PURE__ */ new Set();
-    const computedSet = /* @__PURE__ */ new Set();
-    const wrongDates = /* @__PURE__ */ new Set();
-    const topNames = /* @__PURE__ */ new Set();
-    const checkPath = (path) => {
-      const parts = path.split(".");
-      const top = parts[0];
-      topNames.add(top);
-      if (shape.fields.size && !shape.partial && !shape.fields.has(top)) {
-        unknownSet.add(top);
-        return false;
-      }
-      if (shape.computed?.has(top)) computedSet.add(top);
-      for (let i = 1; i < parts.length; i++) {
-        const parent = parts.slice(0, i).join(".");
-        const current = `${parent}.${parts[i]}`;
-        if (shape.parents?.has(parent) && !shape.partial && !shape.types.has(current)) {
-          unknownSet.add(current);
-          return false;
-        }
-        if (shape.computed?.has(current)) computedSet.add(current);
-      }
-      return true;
-    };
-    const checkValue = (path, value) => {
-      if (!checkPath(path)) return;
-      if (Array.isArray(value)) {
-        for (const item of value) checkValue(path, item);
-        return;
-      }
-      if (shape.types.get(path) === "date") {
-        if (value !== null && value !== void 0 && value !== "" && (typeof value !== "string" || !isServerDate(value)))
-          wrongDates.add(path);
-        return;
-      }
-      if (value !== null && typeof value === "object") {
-        for (const [childKey, childValue] of Object.entries(value))
-          checkValue(`${path}.${childKey}`, childValue);
-      }
-    };
-    for (const entry of entries) {
-      if (entry.keys) for (const key of entry.keys) checkValue(key.path, key.value);
-      checkValue(entry.path, entry.value);
-    }
-    const unknown = [...unknownSet];
-    if (unknown.length) {
-      const topUnknown = unknown.filter((name) => !name.includes("."));
-      const rows = topUnknown.length ? await this.schema.catalogShape({ type }).catch(() => void 0) : void 0;
-      const rowOnly = topUnknown.filter((name) => rows?.fields.has(name));
-      const near = [];
-      for (const name of unknown) {
-        const dot = name.lastIndexOf(".");
-        if (dot === -1) {
-          for (const field of shape.fields)
-            if (!shape.computed?.has(field) && isSimilarName(field, name)) near.push(field);
-        } else {
-          const parent = name.slice(0, dot);
-          const leaf = name.slice(dot + 1);
-          const prefix = `${parent}.`;
-          for (const candidate of shape.types.keys())
-            if (!shape.computed?.has(candidate) && candidate.startsWith(prefix) && !candidate.slice(prefix.length).includes(".") && isSimilarName(candidate.slice(prefix.length), leaf))
-              near.push(candidate);
-        }
-      }
-      throw new HcmError(
-        "UNKNOWN_FIELD",
-        `У типа ${type} нет поля: ${unknown.join(", ")}.`,
-        `${rowOnly.length ? `${rowOnly.join(", ")}: есть только в строке каталога, в документ не пишется. ` : ""}${similarHint(near)}Поля типа показывает schema.get.`,
-        { fields: unknown }
-      );
-    }
-    const computed = [...computedSet];
-    if (computed.length)
-      throw new HcmError(
-        "INVALID_ARGUMENT",
-        `${computed.join(", ")}: значение вычисляет сервер, записать его нельзя.`,
-        "Менять нужно поля, из которых сервер его складывает. Вычисляемые поля в schema.get помечены computed:true.",
-        { fields: computed }
-      );
-    const wrong = [...wrongDates];
-    if (wrong.length)
-      throw new HcmError(
-        "INVALID_ARGUMENT",
-        `${wrong.join(", ")}: дата записана не так, как её читает сервер.`,
-        'Писать нужно "2026-12-05" или "2026-12-05T09:30:00". Время — местное время сервера: смещение в значении сервер не учитывает.',
-        { fields: wrong }
-      );
-    for (const name of [...topNames].filter((name2) => shape.serverFilled?.has(name2))) {
-      const source = name.replace(/_name$/, "_id");
-      const usable = source !== name && shape.fields.has(source) && !shape.serverFilled?.has(source);
-      filled.set(name, usable ? source : void 0);
-    }
-    return filled;
-  }
-  async create(args, out) {
-    const type = identifier(args.type, "type");
-    const data = inputObject(args.data, "data");
-    if (data.id !== void 0)
-      throw new HcmError(
-        "IMMUTABLE_ID",
-        "ID новому объекту выдаёт сервер: нужно убрать id из data."
-      );
-    if (!Object.keys(data).length)
-      throw new HcmError(
-        "INVALID_ARGUMENT",
-        "data: нет ни одного поля.",
-        "Нужно передать поля нового объекта, например {name: '…'}; значения по умолчанию сервер подставит сам."
-      );
-    XmlDocument.create(type, data).snapshot();
-    if (args.formUrl === void 0) await this.schema.requireType(type);
-    const formUrl = args.formUrl === void 0 ? await this.schema.typeFormUrl(type) : requiredString(args.formUrl, "formUrl");
-    const form = await this.schema.documentForm(formUrl);
-    if (!Array.isArray(form.roots) || !form.roots.includes(type))
-      throw new HcmError("FORM_TYPE_MISMATCH", "В форме нет запрошенного типа объекта.");
-    await this.requireFields(
-      type,
-      formUrl,
-      Object.entries(data).map(([path, value]) => ({ path, value }))
-    );
-    const info = await this.server.applicationInfo().catch(() => void 0);
-    const dbName = await this.resolveDbName(args.dbName, info);
-    const databases = serverDatabases(info ?? {}).map((db) => db.id);
-    if (databases.length && !databases.includes(dbName))
-      throw new HcmError(
-        "INVALID_ARGUMENT",
-        `dbName: базы ${dbName} на сервере нет.`,
-        `Базы сервера: ${databases.join(", ")}.`
-      );
-    const mutationId = randomUUID2();
-    out.note({ mutationId });
-    await this.journal({ mutationId, operation: "objects.create", stage: "allocating", type });
-    const allocated = await this.server.call(
-      "native.lds.getNewObjectId",
-      { dbName },
-      new WriteOutcome()
-    );
-    const location = resolvePhysicalDocumentLocation(
-      scalar(findXmlNode(allocated, "ObjectID"), "ObjectID"),
-      dbName
-    );
-    out.note({ objectId: location.objectId, url: location.url });
-    const snapshot = XmlDocument.create(
-      type,
-      { id: location.objectId, ...data },
-      formUrl
-    ).snapshot();
-    await this.journal({
-      mutationId,
-      operation: "objects.create",
-      stage: "prepared",
-      objectId: location.objectId
-    });
-    await this.server.call(
-      "native.lds.putDoc",
-      { url: location.url, data: snapshot.xml, writeDocInfo: true, neverSaved: true },
-      out
-    );
-    const loaded = await this.load({ url: location.url, type });
-    const result = loaded.document.snapshot();
-    if (BigInt(requiredString(loaded.id, "ID при проверочном чтении")) !== BigInt(location.objectId))
-      throw new HcmError(
-        "READ_BACK_MISMATCH",
-        "При проверочном чтении ID созданного объекта не совпал с выданным.",
-        void 0,
-        { mutationId }
-      );
-    verifyFields(snapshot.data, result.data, form.fields, Object.keys(data));
-    await this.journal({
-      mutationId,
-      operation: "objects.create",
-      stage: "verified",
-      objectId: location.objectId
-    });
-    return {
-      id: location.objectId,
-      url: location.url,
-      type,
-      fingerprint: result.fingerprint,
-      mutationId,
-      mutationOutcome: "confirmed"
-    };
-  }
-  async patch(args, out) {
-    const operations2 = patchInput(args.patch, args.remove, args.resave === true);
-    const loaded = await this.load(args);
-    const schemaReadsBefore = this.schema.serverReads;
-    const { type, formUrl } = loaded.document.form();
-    const shape = await this.schema.documentShape(type, formUrl);
-    const changes = loaded.document.patch(operations2, shape.types.size ? shape.types : void 0);
-    if (args.expectedFingerprint !== void 0 && args.expectedFingerprint !== changes.before.fingerprint)
-      throw new HcmError(
-        "CONFLICT",
-        "Объект изменился после чтения: его fingerprint не равен expectedFingerprint.",
-        "Прочитать объект заново и составить изменение по его текущему состоянию."
-      );
-    const writtenEntries = changes.written.map(({ path, value }) => {
-      const segments = patchSegments(path);
-      const keys = [];
-      for (let i = 0; i < segments.length; i++) {
-        const key = segments[i][3];
-        if (key !== void 0)
-          keys.push({
-            path: `${segments.slice(0, i + 1).map((part) => part[1]).join(".")}.${key}`,
-            value: segments[i][4]
-          });
-      }
-      return { path: segments.map((part) => part[1]).join("."), value, keys };
-    });
-    const filled = await this.requireFields(
-      changes.before.type,
-      changes.before.formUrl,
-      writtenEntries,
-      shape
-    );
-    const noop = changes.before.fingerprint === changes.after.fingerprint;
-    if (args.preview === true || noop && args.resave !== true)
-      return {
-        preview: args.preview === true,
-        noop: noop && args.resave !== true,
-        changes: changes.changes,
-        fingerprint: changes.before.fingerprint,
-        ...filled.size ? { serverFilled: [...filled.keys()] } : {}
-      };
-    const form = await this.schema.documentForm(
-      changes.before.formUrl ?? await this.schema.typeFormUrl(changes.before.type)
-    );
-    if (this.schema.serverReads !== schemaReadsBefore) {
-      const current = await this.load({ url: loaded.url });
-      if (current.document.snapshot().fingerprint !== changes.before.fingerprint)
-        throw new HcmError(
-          "CONFLICT",
-          "Объект изменился, пока готовилась запись.",
-          "Прочитать объект заново и составить изменение по его текущему состоянию."
-        );
-    }
-    const branches = changes.changes.map((change) => patchSegments(change.path)[0][1]);
-    const mutationId = randomUUID2();
-    await this.journal({
-      mutationId,
-      operation: "objects.patch",
-      stage: "prepared",
-      fingerprint: changes.before.fingerprint
-    });
-    out.note({
-      mutationId,
-      url: loaded.url,
-      ...loaded.id === void 0 ? {} : { objectId: loaded.id }
-    });
-    await this.server.call(
-      "native.lds.putDoc",
-      { url: loaded.url, data: changes.after.xml, writeDocInfo: true },
-      out
-    );
-    const verified = await this.load({
-      url: loaded.url,
-      ...args.id === void 0 ? {} : { id: args.id },
-      ...args.type === void 0 ? {} : { type: args.type }
-    });
-    const snapshot = verified.document.snapshot();
-    try {
-      verifyFields(changes.after.data, snapshot.data, form.fields, branches, changes.before.xml);
-    } catch (error) {
-      const fields = error instanceof HcmError ? error.details?.fields : void 0;
-      const copies = Array.isArray(fields) ? [...filled.keys()].filter((name) => fields.includes(name)) : [];
-      if (!(error instanceof HcmError) || !copies.length) throw error;
-      const sources = copies.flatMap((name) => {
-        const source = filled.get(name);
-        return source ? [`${source} вместо ${name}`] : [];
-      });
-      throw new HcmError(
-        error.code,
-        error.message,
-        `${copies.join(", ")}: сервер заполняет при сохранении документа из связанного объекта. Менять нужно связанное поле${sources.length ? `: ${sources.join(", ")}` : ""}. Остальные поля запроса сохранены: заново объект не создавать.`,
-        error.details
-      );
-    }
-    verifyRemovals(changes.after.data, snapshot.data, changes.changes, form.fields);
-    await this.journal({
-      mutationId,
-      operation: "objects.patch",
-      stage: "verified",
-      fingerprint: snapshot.fingerprint
-    });
-    const serverChanged = Object.keys({ ...changes.after.data, ...snapshot.data }).filter(
-      (key) => key !== "doc_info" && !branches.includes(key) && !sameData(changes.after.data[key], snapshot.data[key], {
-        fieldTypes: shape.types,
-        path: key
-      })
-    );
-    return {
-      ...verified.id === void 0 ? {} : { id: verified.id },
-      type: snapshot.type,
-      url: loaded.url,
-      fingerprint: snapshot.fingerprint,
-      changes: changes.changes,
-      ...serverChanged.length ? { serverChanged: serverChanged.slice(0, 20) } : {},
-      mutationId,
-      mutationOutcome: "confirmed"
-    };
-  }
-  async delete(args, out) {
-    if (args.permanent !== true)
-      throw new HcmError(
-        "DELETE_MODE_REQUIRED",
-        "Объект удаляется безвозвратно: для этого нужен permanent:true.",
-        "Корзины у этой операции нет."
-      );
-    const loaded = await this.load(args);
-    const snapshot = loaded.document.snapshot();
-    const objectId = requiredString(loaded.id, "ID объекта");
-    const catalog = args.catalog === void 0 ? await this.resolveCatalog(snapshot.type, loaded.url) : identifier(args.catalog, "catalog");
-    if (catalog !== void 0 && !await this.catalogHasId(catalog, objectId))
-      throw new HcmError(
-        "CATALOG_MISMATCH",
-        "Объекта нет в каталоге, по которому проверяется удаление.",
-        "Нужно указать каталог, в котором объект есть."
-      );
-    const mutationId = randomUUID2();
-    await this.journal({ mutationId, operation: "objects.delete", stage: "prepared", objectId });
-    out.note({ mutationId, objectId, url: loaded.url });
-    await this.server.call("native.lds.deleteDoc", { url: loaded.url, strictDelete: true }, out);
-    if (catalog !== void 0 && await this.catalogHasId(catalog, objectId)) {
-      const info = await readServerInfo(this.server).catch(() => void 0);
-      throw new HcmError(
-        "READ_BACK_MISMATCH",
-        "После удаления объект всё ещё есть в каталоге.",
-        info?.database === "mssql" && info.versionServer.startsWith("2025.2.") ? "Сервер 2025.2 с MS SQL не удаляет документы, пока после запуска или простоя не сохранён ни один документ. Сохранить любой документ (objects.patch с resave) и повторить удаление." : "Перед повтором удаления прочитать объект. Причину сервер пишет в лог spxml_unibridge."
-      );
-    }
-    await this.journal({
-      mutationId,
-      operation: "objects.delete",
-      stage: catalog === void 0 ? "acknowledged" : "verified-absence",
-      objectId
-    });
-    return {
-      id: objectId,
-      mutationId,
-      mutationOutcome: "confirmed",
-      verification: catalog === void 0 ? "server" : "catalog",
-      ...catalog === void 0 ? {} : { catalog }
-    };
   }
 };
 
@@ -2518,12 +1325,12 @@ function jsonSafe(value) {
     return copy ?? value;
   }
   if (value && typeof value === "object") {
-    const record3 = value;
+    const record2 = value;
     let copy;
-    const keys = Object.keys(record3);
+    const keys = Object.keys(record2);
     for (let i = 0; i < keys.length; i++) {
       const key = keys[i];
-      const child = record3[key];
+      const child = record2[key];
       const next = jsonSafe(child);
       if (copy !== void 0) {
         setOwnProperty(copy, key, next);
@@ -2531,7 +1338,7 @@ function jsonSafe(value) {
         copy = {};
         for (let j = 0; j < i; j++) {
           const prevKey = keys[j];
-          setOwnProperty(copy, prevKey, record3[prevKey]);
+          setOwnProperty(copy, prevKey, record2[prevKey]);
         }
         setOwnProperty(copy, key, next);
       }
@@ -2555,14 +1362,14 @@ function longerThan(data, limit) {
 function beginning(data, budget, summarised) {
   const whole = data === null || typeof data !== "object" || Array.isArray(data);
   const entries = whole ? [["", data]] : Object.entries(data);
-  const shown2 = entries.map(
+  const shown = entries.map(
     ([, value]) => Array.isArray(value) ? [] : typeof value === "string" ? value.slice(0, 1e3) : value
   );
-  const preview = () => whole ? shown2[0] : Object.fromEntries(entries.map(([key], index) => [key, shown2[index]]));
+  const preview = () => whole ? shown[0] : Object.fromEntries(entries.map(([key], index) => [key, shown[index]]));
   let used = jsonBytes(preview());
   for (const [index, [key, value]] of entries.entries()) {
     if (!Array.isArray(value)) continue;
-    const items = shown2[index];
+    const items = shown[index];
     for (const item of value) {
       const bytes = jsonBytes(item) + (items.length ? 1 : 0);
       if (used + bytes > budget) break;
@@ -2607,7 +1414,7 @@ var ReplyPacker = class {
       };
       const { list } = stored;
       const whole = list === void 0 ? [] : data[list];
-      const shown2 = list === void 0 ? void 0 : preview[list];
+      const shown = list === void 0 ? void 0 : preview[list];
       const result = outcome(true);
       const durationMs = Math.round(performance.now() - start);
       const reply = () => ({
@@ -2615,7 +1422,7 @@ var ReplyPacker = class {
         data: {
           preview,
           resultId: stored.resultId,
-          hint: `Ответ не поместился и сохранён целиком: results.read читает ${list === void 0 ? "его частями" : `список ${list} по элементам${Array.isArray(shown2) && shown2.length < whole.length ? ` (в preview первые ${shown2.length} из ${whole.length})` : ""}`}, results.export сохраняет в файл.`
+          hint: `Ответ не поместился и сохранён целиком: results.read читает ${list === void 0 ? "его частями" : `список ${list} по элементам${Array.isArray(shown) && shown.length < whole.length ? ` (в preview первые ${shown.length} из ${whole.length})` : ""}`}, results.export сохраняет в файл.`
         },
         meta: {
           operationId: id,
@@ -2626,25 +1433,25 @@ var ReplyPacker = class {
           resultBytes: stored.bytes
         }
       });
-      if (own && preview !== fitted && Array.isArray(shown2)) {
+      if (own && preview !== fitted && Array.isArray(shown)) {
         let previewBytes = jsonBytes(preview);
         let replyBytes = jsonBytes(reply());
         const totalStr = String(whole.length);
         const hintSuffixBytes = (count) => count < whole.length ? Buffer.byteLength(` (в preview первые ${count} из ${totalStr})`) : 0;
-        let prevHintBytes = hintSuffixBytes(shown2.length);
+        let prevHintBytes = hintSuffixBytes(shown.length);
         for (const item of whole) {
           const summary = own.summary(item);
-          const step = jsonBytes(summary) + (shown2.length > 0 ? 1 : 0);
-          const nextHintBytes = hintSuffixBytes(shown2.length + 1);
+          const step = jsonBytes(summary) + (shown.length > 0 ? 1 : 0);
+          const nextHintBytes = hintSuffixBytes(shown.length + 1);
           const nextPreviewBytes = previewBytes + step;
           const nextReplyBytes = replyBytes + step + (nextHintBytes - prevHintBytes);
           if (nextPreviewBytes > budget || nextReplyBytes > this.config.outputLimitBytes) break;
-          shown2.push(summary);
+          shown.push(summary);
           previewBytes = nextPreviewBytes;
           replyBytes = nextReplyBytes;
           prevHintBytes = nextHintBytes;
         }
-        while (shown2.length > 0 && jsonBytes(reply()) > this.config.outputLimitBytes) shown2.pop();
+        while (shown.length > 0 && jsonBytes(reply()) > this.config.outputLimitBytes) shown.pop();
       }
       return reply();
     }
@@ -2697,7 +1504,7 @@ var ReplyPacker = class {
     return data;
   }
   pack(id, start, error, verdict, afterSend) {
-    const bound = (text2, limit) => text2.length > limit ? `${text2.slice(0, limit - 1)}…` : text2;
+    const bound = (text, limit) => text.length > limit ? `${text.slice(0, limit - 1)}…` : text;
     const redact = (message, limit = 500) => {
       let safe = message;
       for (const secret of [
@@ -2738,15 +1545,21 @@ var ReplyPacker = class {
       normal.hint = [afterSend.hint, normal.message, normal.hint].filter(Boolean).join(" ");
       normal.message = afterSend.message;
     }
-    const trim = (value, depth = 0, limit = 256) => {
+    const trim = (value, depth = 0, limit = 256, maxItems = 12) => {
       if (typeof value === "string") return redact(value, limit);
       if (depth > 3) return "[details omitted]";
-      if (Array.isArray(value)) return value.slice(0, 12).map((item) => trim(item, depth + 1));
+      if (Array.isArray(value))
+        return value.slice(0, maxItems).map((item) => trim(item, depth + 1));
       if (value !== null && typeof value === "object")
         return Object.fromEntries(
           Object.entries(value).slice(0, 12).map(([key, item]) => [
             key.slice(0, 128),
-            trim(item, depth + 1, key === "scriptError" ? 2048 : 256)
+            trim(
+              item,
+              depth + 1,
+              key === "scriptError" ? 2048 : 256,
+              key === "deletedIds" ? 100 : 12
+            )
           ])
         );
       return value;
@@ -2999,7 +1812,9 @@ var HcmRuntime = class {
     const verdict = state.outcome.verdict(state.effect, error);
     if (error instanceof WsHcmApiError && error.status === 500 || error instanceof HcmError && (error.code === "SCRIPT_FAILED" && verdict.ids.executionId !== void 0 || error.code === "UPLOAD_REFUSED"))
       this.logs.serverWroteLog();
-    return this.replies.failure(id, start, error, verdict, state);
+    const result = this.replies.failure(id, start, error, verdict, state);
+    if (id === "objects.delete" && isMissingLoadError(error)) markMissingObjectMeta(result.meta);
+    return result;
   }
   close() {
     if (this.closePromise) return this.closePromise;
@@ -3010,10 +1825,6 @@ var HcmRuntime = class {
 
 export {
   ResultStore,
-  sliceEventsAfterCursorToken,
-  buildLogFollowCursor,
-  parseLogEvents,
-  maxLogTailBytes,
   ReplyPacker,
   HcmRuntime
 };
