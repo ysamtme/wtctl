@@ -166,14 +166,26 @@ type SettingField =
   | "resultsMaxBytes"
   | "resultsMaxAgeDays"
   | "journalMaxBytes";
+/** @internal */
+export const MIN_TIMEOUT_MS = 1;
+/** @internal */
+export const MAX_TIMEOUT_MS = 600_000;
+/** @internal */
+export const MIN_OUTPUT_LIMIT_BYTES = KIB;
+/** @internal */
+export const MAX_OUTPUT_LIMIT_BYTES = 32 * MIB;
+
 /**
  * Переменная и разбор с умолчанием и границами каждого такого поля. Переменные действуют и при файле
  * с connections.
  */
 const SETTINGS = {
-  timeoutMs: ["WTCTL_TIMEOUT_MS", integer(30000, 1, 600000)],
+  timeoutMs: ["WTCTL_TIMEOUT_MS", integer(30000, MIN_TIMEOUT_MS, MAX_TIMEOUT_MS)],
   maxResponseBytes: ["WTCTL_MAX_RESPONSE_BYTES", integer(32 * MIB, KIB, 512 * MIB)],
-  outputLimitBytes: ["WTCTL_OUTPUT_LIMIT_BYTES", integer(24 * KIB, KIB, MIB)],
+  outputLimitBytes: [
+    "WTCTL_OUTPUT_LIMIT_BYTES",
+    integer(24 * KIB, MIN_OUTPUT_LIMIT_BYTES, MAX_OUTPUT_LIMIT_BYTES),
+  ],
   runtimeDir: ["WTCTL_RUNTIME_DIR", folder],
   resultsMaxBytes: [
     "WTCTL_RESULTS_MAX_BYTES",

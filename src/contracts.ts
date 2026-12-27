@@ -38,7 +38,7 @@ export interface NativeConfig {
 export interface ConnectionConfig extends NativeConfig {
   /** Имя подключения; оно же в meta.connection ответов. */
   readonly name: string;
-  /** Предел ответа в байтах: больший ответ сохраняется локально; loadConfig ставит 24 КБ, не больше 1 МБ. */
+  /** Предел ответа в байтах: больший ответ сохраняется локально; loadConfig ставит 24 КБ, не больше 32 МБ. */
   readonly outputLimitBytes: number;
   /** Папка сохранённых результатов и журнала записей. */
   readonly runtimeDir: string;

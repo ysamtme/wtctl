@@ -1,6 +1,11 @@
 import { logFiles, logMatches, logNews, logText } from "../log-output.js";
 import { boolean, integer, operation, schema, string } from "../operation.js";
-import type { LogFollowInput, LogReadInput, LogSearchInput } from "../logs.js";
+import {
+  maxLogTailBytes,
+  type LogFollowInput,
+  type LogReadInput,
+  type LogSearchInput,
+} from "../logs.js";
 
 const logWindow = { file: string, full: boolean, tailBytes: integer };
 
@@ -26,11 +31,14 @@ export const logOperations = [
     description:
       "Текст лога: конец файла (tailBytes) или весь файл (full:true). Пока сервер пишет в файл, он может его не отдать: чтение повторяется один раз, затем ошибка LOG_READ_UNAVAILABLE.",
     inputSchema: schema(logWindow, ["file"]),
-    reply: { store: "always" },
     run: async (context, args) => {
-      // Без явного размера ответ — конец файла, который умещается в один ответ.
+      // Без явного размера ответ — конец файла, который умещается и в один ответ, и в предел maxResponseBytes.
+      const defaultTailBytes = Math.min(
+        context.pageBytes,
+        maxLogTailBytes(context.config.maxResponseBytes),
+      );
       const input = (args.tailBytes === undefined && args.full !== true
-        ? { ...args, tailBytes: context.pageBytes }
+        ? { ...args, tailBytes: defaultTailBytes }
         : args) as unknown as LogReadInput;
       return logText(await context.logs.read(input));
     },

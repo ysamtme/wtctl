@@ -24,6 +24,8 @@ import { catalogQuery, queryPage } from "../src/query.js";
 import { fileContent } from "../src/files.js";
 import { logMatches, logNews } from "../src/log-output.js";
 import { HcmError } from "../src/errors.js";
+import { errorInFrontendTerms } from "../src/frontend-names.js";
+import { WsHcmApiError } from "../src/protocol/error.js";
 import type { CliIo, RuntimePort } from "../src/cli/types.js";
 import type { OperationMap } from "../src/operation-map.js";
 import { fakeRuntime, refuse } from "./fake-server.js";
@@ -478,7 +480,29 @@ test("дата попадает в поле даты как date('…'): дат�
       types,
     ),
     "for $elem in collaborators where ($elem/hire_date >= date('2024-01-01')) and ($elem/hire_date < date('2024-02-01T10:30:00'))" +
-      " and (($elem/birth_date = date('1990-05-01') or ($elem/birth_date = '' or IsEmpty($elem/birth_date) = true()))) and ($elem/code = '2024-01-01') return $elem",
+      " and (($elem/birth_date = date('1990-05-01') or IsEmpty($elem/birth_date) = true())) and ($elem/code = '2024-01-01') return $elem",
+  );
+  // Нестроковые поля (integer, real, date, bool) при null/"" используют только IsEmpty без = ''.
+  const typed = new Map([
+    ["id", "integer"],
+    ["score", "real"],
+    ["hire_date", "date"],
+    ["is_dismiss", "bool"],
+    ["code", "string"],
+  ]);
+  assert.equal(
+    catalogQuery(
+      "collaborators",
+      { id: null, score: "", hire_date: { eq: null }, is_dismiss: "", code: null, extra: "" },
+      undefined,
+      typed,
+    ),
+    "for $elem in collaborators where (IsEmpty($elem/id) = true())" +
+      " and (IsEmpty($elem/score) = true())" +
+      " and (IsEmpty($elem/hire_date) = true())" +
+      " and (IsEmpty($elem/is_dismiss) = true())" +
+      " and (($elem/code = '' or IsEmpty($elem/code) = true()))" +
+      " and (($elem/extra = '' or IsEmpty($elem/extra) = true())) return $elem",
   );
   // Без формы о поле ничего не известно, а значение, не являющееся датой, остаётся строкой.
   assert.equal(
@@ -489,6 +513,62 @@ test("дата попадает в поле даты как date('…'): дат�
     catalogQuery("collaborators", { hire_date: "yesterday" }, undefined, types),
     "for $elem in collaborators where ($elem/hire_date = 'yesterday') return $elem",
   );
+});
+
+test("runtime.query подгружает форму для null/'' и даёт подсказки про SQL при sql: HTTP 500 и голом SELECT", async () => {
+  const sent: string[] = [];
+  const { runtime } = fakeRuntime(
+    {
+      "native.spxml2.getAppInfo": {
+        default_db_name: "wt",
+        databases: [
+          { id: "wt", catalogs: [{ id: "people", object_type: "person", form_url: catalogForm }] },
+        ],
+      },
+      "native.spxml2.getForm":
+        '<SPXML-FORM><people><person MULTIPLE="1" PRIMARY-KEY="id"><id TYPE="integer"/><hire_date TYPE="date"/><lastname TYPE="string"/></person></people></SPXML-FORM>',
+      "native.lds.xQuery": (args) => {
+        const q = String(args.query);
+        sent.push(q);
+        if (/^sql:/i.test(q))
+          throw new WsHcmApiError(q.includes("http500") ? "http" : "soap-fault", "500", {
+            status: 500,
+          });
+        return { Data: "", EOF: "true" };
+      },
+    },
+    { permissions: { write: false, execute: true } },
+  );
+  try {
+    await runtime.call("runtime.query", {
+      catalog: "people",
+      where: { hire_date: null, id: "", lastname: null },
+    });
+    assert.equal(
+      sent[0],
+      "for $elem in people where (IsEmpty($elem/hire_date) = true()) and (IsEmpty($elem/id) = true()) and (($elem/lastname = '' or IsEmpty($elem/lastname) = true())) return $elem",
+    );
+    for (const q of ["sql: SELECT TOP 1 id FROM collaborators", "sql: SELECT http500"]) {
+      const res = await runtime.call("runtime.query", { query: q });
+      assert.equal(res.error?.mutationOutcome, "indeterminate");
+      assert.match(
+        res.error?.hint ?? "",
+        /SQL.*execute\.script.*XQuery\("sql: …"\).*spxml_unibridge/,
+      );
+      assert.doesNotMatch(res.error?.hint ?? "", /schema\.types|schema\.get/);
+    }
+    const bare = await runtime.call("runtime.query", {
+      query: "SELECT TOP 1 id FROM collaborators",
+    });
+    const data = bare.data as { items: unknown[]; incomplete?: boolean; hint?: string };
+    assert.equal(data.incomplete, true);
+    assert.match(data.hint ?? "", /SQL.*аргумент query принимает XQuery.*execute\.script/);
+    const mcpHint = (errorInFrontendTerms(bare, "mcp").data as { hint?: string }).hint ?? "";
+    assert.match(mcpHint, /hcm_script/);
+    assert.doesNotMatch(mcpHint, /hcm_query/);
+  } finally {
+    await runtime.close();
+  }
 });
 
 test("сырой запрос, который ничего не нашёл, — пустая страница, а не ошибка", () => {
@@ -599,10 +679,33 @@ test("описание одной операции говорит, как пер
       Record<string, unknown>
     >;
   assert.match(String(properties("web.pages.uploadFile").data?.description), /base64/);
+  assert.match(String(properties("web.pages.uploadChunk").data?.description), /base64/);
   assert.deepEqual(properties("native.lds.putDoc").data, {
     type: "string",
     description: "Текст XML.",
   });
+  // Составной anyOf аргументов вызова функций сохраняет варианты объектов, упрощая только lexicalValue.
+  for (const id of ["web.rpc.call", "native.rpc.call", "web.spxml.callMethodAsync"]) {
+    const items = properties(id).args?.items as { anyOf?: Record<string, unknown>[] };
+    assert.equal(items.anyOf?.length, 2, id);
+    assert.deepEqual(items.anyOf?.[0], {
+      type: "object",
+      properties: {
+        valueType: { type: "string", minLength: 1 },
+        lexicalValue: { description: 'Значение строкой или {xml:"…"} для XML.' },
+      },
+      required: ["valueType", "lexicalValue"],
+      additionalProperties: false,
+    });
+    assert.deepEqual(items.anyOf?.[1], {
+      type: "object",
+      properties: {
+        lexicalValue: { type: "string", description: "Текст XML одного элемента." },
+      },
+      required: ["lexicalValue"],
+      additionalProperties: false,
+    });
+  }
   for (const operation of operations) {
     const help = operationHelp(operation);
     assert.doesNotMatch(JSON.stringify(help), /x-normalization/, operation.id);

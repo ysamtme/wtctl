@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { HcmError, inputObject, boundedInteger, requiredString } from "./errors.js";
-import type { ServerPort } from "./hcm-server.js";
+import { currentRequestSignal, sleepAbortable, type ServerPort } from "./hcm-server.js";
 import { parseXml } from "./protocol/xml.js";
 import { rpcArgument } from "./server-value.js";
 import { WsHcmApiError, attachCleanupError, isTransportFailure } from "./protocol/error.js";
@@ -43,7 +43,7 @@ export interface LogListData {
 }
 /** Аргументы readLog: файл и сколько читать. */
 export interface LogReadInput {
-  /** Имя файла лога из listLogs. */
+  /** Имя файла лога или короткое имя типа лога (например xhttp) из listLogs. */
   readonly file: string;
   /** Сколько байт с конца файла читать; по умолчанию: у readLog — сколько помещается в ответ, у searchLogs и followLog — до 512 КБ. Вместе с full не задаётся. */
   readonly tailBytes?: number;
@@ -167,6 +167,35 @@ function date(value: unknown, label: string): string | undefined {
     throw new HcmError("INVALID_LOG_DATE", `${label}: нужна дата в виде ГГГГ-ММ-ДД.`);
   return source;
 }
+const INVALID_LOG_FILE_HINT =
+  "Передать имя файла .log (или x-local://Logs/имя.log) либо имя типа лога без даты (например xhttp) из logs.list.";
+
+/** Короткое имя типа лога без пути, даты и расширения `.log` (например `xhttp`, `agent`, `auth-events`). @internal */
+export function isLogTypeName(value: string): boolean {
+  return (
+    value.length > 0 &&
+    value.length <= 255 &&
+    !/[./\\:\u0000-\u001F\u007F]/.test(value) &&
+    value.trim().length > 0
+  );
+}
+
+type LogTarget =
+  | { readonly kind: "file"; readonly name: string }
+  | { readonly kind: "type"; readonly type: string };
+
+function parseLogTarget(value: unknown): LogTarget {
+  const source = requiredString(value, "file");
+  if (isLogTypeName(source)) return { kind: "type", type: source };
+  return { kind: "file", name: selectedName(source) };
+}
+
+function compareLogFiles(left: LogFile, right: LogFile): number {
+  return (
+    (right.dateHint ?? "").localeCompare(left.dateHint ?? "") || left.name.localeCompare(right.name)
+  );
+}
+
 function filename(value: unknown): string {
   const source = requiredString(value, "file");
   if (
@@ -178,7 +207,8 @@ function filename(value: unknown): string {
   )
     throw new HcmError(
       "INVALID_LOG_FILE",
-      "Нужно имя файла .log или его адрес из logs.list; путь с папками не принимается.",
+      "Нужно имя файла .log, его адрес или имя типа лога из logs.list; путь с папками не принимается.",
+      INVALID_LOG_FILE_HINT,
     );
   return source;
 }
@@ -190,7 +220,7 @@ function filename(value: unknown): string {
 export function logKind(name: string): string {
   return name.replace(/\.log$/i, "").replace(/[_-]?\d{4}-\d{2}-\d{2}.*$/, "") || name;
 }
-function decodeFollowCursor(token: string, expectedFile: unknown): FollowCursor {
+function decodeFollowCursor(token: string, expected: string | LogTarget): FollowCursor {
   try {
     if (token.length > 8192 || !/^[A-Za-z0-9_-]+$/.test(token)) throw new Error();
     const raw = inputObject(JSON.parse(Buffer.from(token, "base64url").toString("utf8")));
@@ -208,7 +238,14 @@ function decodeFollowCursor(token: string, expectedFile: unknown): FollowCursor 
     )
       throw new Error();
     const cursor = raw as unknown as FollowCursor;
-    if (selectedName(cursor.file) !== selectedName(expectedFile)) throw new Error();
+    const cursorFile = selectedName(cursor.file);
+    if (typeof expected === "string") {
+      if (cursorFile !== selectedName(expected)) throw new Error();
+    } else if (expected.kind === "file") {
+      if (cursorFile !== expected.name) throw new Error();
+    } else if (logKind(cursorFile) !== expected.type) {
+      throw new Error();
+    }
     return cursor;
   } catch {
     throw new HcmError("INVALID_LOG_CURSOR", "cursor неверен или получен для другого файла лога.");
@@ -355,7 +392,7 @@ function selectedName(value: unknown): string {
     url = new URL(source);
     name = decodeURIComponent(url.pathname.slice(1));
   } catch {
-    throw new HcmError("INVALID_LOG_FILE", "Адрес лога записан неверно.");
+    throw new HcmError("INVALID_LOG_FILE", "Адрес лога записан неверно.", INVALID_LOG_FILE_HINT);
   }
   if (
     url.protocol !== "x-local:" ||
@@ -369,6 +406,7 @@ function selectedName(value: unknown): string {
     throw new HcmError(
       "INVALID_LOG_FILE",
       "Читаются только логи из папки Logs сервера: адрес вида x-local://Logs/имя.log.",
+      INVALID_LOG_FILE_HINT,
     );
   return filename(name);
 }
@@ -537,7 +575,7 @@ export function maxLogTailBytes(maxResponseBytes: number): number {
 export class LogReader {
   private readonly maxTailBytes: number;
   private readonly busyMs: number;
-  private busyUntil = 0;
+  private readonly busyUntil = new Map<string, number>();
   constructor(
     private readonly gateway: LogGateway,
     options: { readonly maxResponseBytes: number; readonly logBusyMs?: number },
@@ -549,15 +587,25 @@ export class LogReader {
   }
   /**
    * Сервер держит файл лога за собой около пяти секунд после записи в него строки
-   * (замер на 2025.1.1333 и 2025.2.1535) и всё это время отказывает в чтении. Владелец
-   * отмечает запрос, который сервер только что отклонил, потому что в лог пишется именно отказ.
+   * (замер на 2025.1.1333 и 2025.2.1535) и всё это время отказывает в чтении. Пауза
+   * ведётся отдельно по типу лога, чтобы отказ в xhttp не задерживал чтение других логов.
    */
-  serverWroteLog(): void {
-    this.busyUntil = Date.now() + this.busyMs;
+  serverWroteLog(type = "xhttp"): void {
+    const key = logKind(type);
+    this.busyUntil.set(key, Math.max(this.busyUntil.get(key) ?? 0, Date.now() + this.busyMs));
   }
-  private async whileBusy(): Promise<void> {
-    const wait = this.busyUntil - Date.now();
-    if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
+  private busyRemaining(type: string): number {
+    const key = logKind(type);
+    const wait = (this.busyUntil.get(key) ?? 0) - Date.now();
+    if (wait <= 0) {
+      this.busyUntil.delete(key);
+      return 0;
+    }
+    return wait;
+  }
+  private async whileBusy(type: string): Promise<void> {
+    const wait = this.busyRemaining(type);
+    if (wait > 0) await sleepAbortable(wait, currentRequestSignal());
   }
   private async allFiles(): Promise<LogFile[]> {
     const params =
@@ -590,11 +638,7 @@ export class LogReader {
           (!end || (file.dateHint !== undefined && file.dateHint <= end)),
       )
       // Сервер перечисляет по имени, поэтому первая страница — самые старые файлы первого лога.
-      .sort(
-        (left, right) =>
-          (right.dateHint ?? "").localeCompare(left.dateHint ?? "") ||
-          left.name.localeCompare(right.name),
-      );
+      .sort(compareLogFiles);
     return {
       files: files.slice(offset, offset + limit),
       total: files.length,
@@ -603,7 +647,7 @@ export class LogReader {
     };
   }
   async read(input: LogReadInput): Promise<LogReadData> {
-    const name = selectedName(input.file);
+    const target = parseLogTarget(input.file);
     if (input.full !== undefined && typeof input.full !== "boolean")
       throw new HcmError("INVALID_ARGUMENT", "full: нужно true или false.");
     if (input.full && input.tailBytes !== undefined)
@@ -624,19 +668,30 @@ export class LogReader {
       !isTransportFailure(error);
     // Размер и диапазон заново на каждой попытке: отклонённое чтение пишет в лог свою строку.
     // Ожидание занятости нужно только для актуального файла своего типа лога, а не для архивных дат.
-    const attempt = async (retry: boolean) => {
-      const locate = async () => {
+    const attempt = async (retry: boolean, fixedName?: string) => {
+      const locate = async (exactName?: string) => {
         const files = await this.allFiles();
-        const found = files.find((item) => item.name === name);
+        const found =
+          exactName !== undefined
+            ? files.find((item) => item.name === exactName)
+            : target.kind === "file"
+              ? files.find((item) => item.name === target.name)
+              : files.filter((item) => item.type === target.type).sort(compareLogFiles)[0];
         if (!found)
-          throw new HcmError(
-            "LOG_NOT_FOUND",
-            "Такого файла нет среди логов сервера.",
-            "Имена файлов показывает logs.list. Файлы вне списка логов не читаются.",
-          );
+          throw exactName === undefined && target.kind === "type"
+            ? new HcmError(
+                "LOG_NOT_FOUND",
+                `Файлы лога типа «${target.type}» не найдены.`,
+                "Список доступных типов и файлов показывает logs.list.",
+              )
+            : new HcmError(
+                "LOG_NOT_FOUND",
+                "Такого файла нет среди логов сервера.",
+                "Имена файлов показывает logs.list. Файлы вне списка логов не читаются.",
+              );
         return { files, file: found };
       };
-      let { files, file } = await locate();
+      let { files, file } = await locate(fixedName);
       const isArchived =
         file.dateHint !== undefined &&
         files.some(
@@ -645,9 +700,9 @@ export class LogReader {
             other.dateHint !== undefined &&
             other.dateHint > file.dateHint!,
         );
-      if (!retry && !isArchived && this.busyUntil > Date.now()) {
-        await this.whileBusy();
-        ({ file } = await locate());
+      if (!retry && !isArchived && this.busyRemaining(file.type) > 0) {
+        await this.whileBusy(file.type);
+        ({ file } = await locate(file.name));
       }
       const sizeBefore = BigInt(file.sizeBytes);
       if (input.full && sizeBefore > BigInt(this.maxTailBytes))
@@ -668,20 +723,20 @@ export class LogReader {
           target: "tools.load_url_data_server",
           args: [rpcArgument(file.url), rpcArgument(effectiveTailBytes)],
         });
-        return { file, sizeBefore, effectiveTailBytes, response };
+        return { ok: true as const, file, sizeBefore, effectiveTailBytes, response };
       } catch (error) {
         if (!refused(error)) throw error;
-        return { refusal: error };
+        return { ok: false as const, refusal: error, fileName: file.name, fileType: file.type };
       }
     };
     let read = await attempt(false);
-    if ("refusal" in read) {
-      const first = read.refusal;
+    if (!read.ok) {
+      const { refusal: first, fileName, fileType } = read;
       // Отклонённое чтение само пишется в лог сервера, поэтому ожидание идёт заново отсюда.
-      this.serverWroteLog();
-      await this.whileBusy();
-      read = await attempt(true);
-      if ("refusal" in read) {
+      this.serverWroteLog(fileType);
+      await this.whileBusy(fileType);
+      read = await attempt(true, fileName);
+      if (!read.ok) {
         const unavailable = new LogReadUnavailableError();
         for (const error of [first, read.refusal])
           if (error.cleanupError !== undefined) attachCleanupError(unavailable, error.cleanupError);
@@ -699,7 +754,7 @@ export class LogReader {
         "LOG_RESPONSE_INVALID",
         "Сервер сообщил не тот размер прочитанного конца файла, который был запрошен.",
       );
-    const after = (await this.allFiles()).find((item) => item.name === name);
+    const after = (await this.allFiles()).find((item) => item.name === file.name);
     if (
       !after ||
       BigInt(after.sizeBytes) < sizeBefore ||
@@ -776,16 +831,19 @@ export class LogReader {
     };
   }
   async follow(input: LogFollowInput): Promise<LogFollowData> {
+    const target = parseLogTarget(input.file);
     const previous =
-      input.cursor === undefined ? undefined : decodeFollowCursor(input.cursor, input.file);
+      input.cursor === undefined ? undefined : decodeFollowCursor(input.cursor, target);
     const read = await this.read(input);
     const events = parseLogEvents(read.text, read.file.dateHint, read.truncated);
     // Завершающий перевод строки файла при дозаписи становится разделителем перед новым событием.
     // В якорях перекрытия игнорируются лишь завершающие переводы строк; текст событий сохраняется.
     // Курсор ездит с каждым вызовом, поэтому несёт короткие метки: 64 бита различают
     // события одного окна, а для поиска перекрытия хватает последних восьми событий.
+    // Если слежение идёт по короткому имени типа и появился файл нового дня, начинаем с него с gapPossible.
+    const switchedFile = previous !== undefined && selectedName(previous.file) !== read.file.name;
     const diff = diffEventsAfterCursor(
-      previous,
+      switchedFile ? undefined : previous,
       read.file.url,
       read.fingerprint,
       read.file.sizeBytes,
@@ -796,9 +854,13 @@ export class LogReader {
       events: diff.events,
       cursor: diff.cursor,
       changed: diff.changed,
-      gapPossible: diff.gapPossible,
+      gapPossible: switchedFile || diff.gapPossible,
       windowTruncated: read.truncated,
-      ...(diff.resetReason === undefined ? {} : { resetReason: diff.resetReason }),
+      ...(switchedFile
+        ? { resetReason: "overlap-not-found" as const }
+        : diff.resetReason === undefined
+          ? {}
+          : { resetReason: diff.resetReason }),
     };
   }
 }

@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { LogReader, parseLogEvents, parseLogReport, type LogGateway } from "../src/logs.js";
+import { HcmMcpTools } from "../src/mcp/server.js";
 import { escapeXml } from "../src/protocol/xml.js";
+import { HcmClient } from "../src/sdk.js";
+import { fakeRuntime } from "./fake-server.js";
+import { mcpJson } from "./mcp-json.js";
 
 const file = "xhttp_2026-09-30.log";
 const notice = (bytes: number): string =>
@@ -443,4 +447,98 @@ test("64-битные размеры из отчёта остаются как �
   assert.equal(read.truncated, true);
   await assert.rejects(reader.read({ file, full: true }), { code: "LOG_TOO_LARGE" });
   assert.equal(loads, 1);
+});
+
+test("короткое имя типа лога выбирает свежий файл в SDK/MCP, поддерживает смену дня в follow и даёт подсказку при INVALID_LOG_FILE", async () => {
+  let day = "2026-09-30";
+  const bodyByFile: Record<string, string> = {
+    "xhttp_2026-09-29.log": "10:00:00 INFO old\n",
+    "xhttp_2026-09-30.log": "12:00:00 INFO today\n",
+    "xhttp_2026-10-01.log": "00:00:01 ERROR nextday\n",
+    "ot_registry_import_2026-09-30.log": "13:00:00 ERROR import\n",
+    "отчет выгрузки_2026-09-30.log": "14:00:00 INFO ok\n",
+  };
+  const { runtime } = fakeRuntime({
+    "native.rpc.call": (args) => {
+      if (args.target === "tools_report.server_log_report") {
+        const names = Object.keys(bodyByFile).filter(
+          (n) => day === "2026-10-01" || !n.includes("10-01"),
+        );
+        const rows = names
+          .map((name) => {
+            const len = String(Buffer.byteLength(bodyByFile[name]!, "utf8"));
+            return `<r><cs>${["Лог", "", name, len, "xhttp", "false", `x-local://Logs/${name}`]
+              .map((v, i) => `<c><t>${escapeXml(v)}</t>${i === 3 ? `<r>${len}</r>` : ""}</c>`)
+              .join("")}</cs></r>`;
+          })
+          .join("");
+        return { valueType: "string", lexicalValue: `<data><rs>${rows}</rs></data>` };
+      }
+      const [u, b] = args.args as { lexicalValue: string }[];
+      const name = decodeURIComponent(u!.lexicalValue.replace("x-local://Logs/", ""));
+      return {
+        valueType: "string",
+        lexicalValue: notice(Number(b!.lexicalValue)) + bodyByFile[name]!,
+      };
+    },
+  });
+  const client = new HcmClient(runtime);
+  const tools = new HcmMcpTools(runtime);
+  try {
+    const sdkRead = await client.readLog({ file: "xhttp" });
+    assert.equal((sdkRead.data as { file: string }).file, "xhttp_2026-09-30.log");
+    assert.equal(sdkRead.meta.resultId, undefined);
+    assert.equal(
+      (
+        mcpJson(
+          await tools.invoke("hcm_logs_search", { file: "ot_registry_import", level: "error" }),
+        ).data as { matches: number }
+      ).matches,
+      1,
+    );
+    assert.equal(
+      ((await client.readLog({ file: "отчет выгрузки" })).data as { file: string }).file,
+      "отчет выгрузки_2026-09-30.log",
+    );
+
+    const first = mcpJson(await tools.invoke("hcm_logs_follow", { file: "xhttp" })).data as {
+      file: string;
+      cursor: string;
+    };
+    assert.equal(first.file, "xhttp_2026-09-30.log");
+    assert.equal(
+      (
+        mcpJson(await tools.invoke("hcm_logs_follow", { file: "xhttp", cursor: first.cursor }))
+          .data as { changed: boolean }
+      ).changed,
+      false,
+    );
+    assert.equal(
+      mcpJson(
+        await tools.invoke("hcm_logs_follow", { file: "ot_registry_import", cursor: first.cursor }),
+      ).error?.code,
+      "INVALID_LOG_CURSOR",
+    );
+
+    day = "2026-10-01";
+    const next = mcpJson(
+      await tools.invoke("hcm_logs_follow", { file: "xhttp", cursor: first.cursor }),
+    ).data as {
+      file: string;
+      gapPossible: boolean;
+      events: { text: string }[];
+    };
+    assert.equal(next.file, "xhttp_2026-10-01.log");
+    assert.equal(next.gapPossible, true);
+    assert.match(next.events[0]?.text ?? "", /nextday/);
+
+    assert.equal((await client.readLog({ file: "missing_type" })).error?.code, "LOG_NOT_FOUND");
+    for (const bad of ["../x.log", "x.txt", "x-local://wtv/x.log", "   "]) {
+      const inv = await client.readLog({ file: bad });
+      assert.equal(inv.error?.code, "INVALID_LOG_FILE", bad);
+      assert.match(inv.error?.hint ?? "", /\.log.*xhttp.*logs\.list/, bad);
+    }
+  } finally {
+    await runtime.close();
+  }
 });

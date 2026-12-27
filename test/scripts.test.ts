@@ -81,7 +81,7 @@ test("временные запросы коллекции экранируют 
     );
     const document = parseXml(call.body);
     assert.equal(findXmlNode(document, "code"), executionId);
-    assert.equal(findXmlNode(document, "script"), code);
+    assert.equal(findXmlNode(document, "script"), `var PARAMS = {}; ${code}`);
     assert.ok(call.body.includes("<use_cache>0</use_cache>"));
     assert.equal(
       fixtureValue.calls.filter((item) => /<PutDoc |<GetNewObjectID |<Eval /.test(item.body))
@@ -118,6 +118,37 @@ test("params попадают в код как PARAMS в первой строк
       () => scriptRequest(code, wrong),
       (error: unknown) => (error as { code?: string }).code === "INVALID_ARGUMENT",
     );
+
+  // Без params вставляется пустой var PARAMS = {}; на той же строке, если код сам не объявляет var PARAMS.
+  const sentFor = (src: string) =>
+    findXmlNode(
+      parseXml(
+        (scriptRequest(src).args as { lexicalValue: { xml: string } }[])[0]!.lexicalValue.xml,
+      ),
+      "script",
+    ) as string;
+  for (const readsParams of [
+    "var p = PARAMS;\nRESULT = [p];",
+    "var a = fn(1, PARAMS); RESULT = [a];",
+    "for (var k in PARAMS) {} RESULT = [];",
+    "// var PARAMS = 1;\nRESULT = [PARAMS];",
+    'var s = "var PARAMS = 1"; RESULT = [PARAMS];',
+    "var o = { var: 1 }; RESULT = [PARAMS];",
+    "function helper() { var PARAMS = 1; return PARAMS; }\nRESULT = [PARAMS];",
+    "var f = function(x) { var PARAMS = x; return PARAMS; };\nRESULT = [PARAMS];",
+    "if (true) { function inner() { var PARAMS = 1; } }\nRESULT = [PARAMS];",
+  ]) {
+    assert.equal(sentFor(readsParams), `var PARAMS = {}; ${readsParams}`, readsParams);
+  }
+  for (const declaresParams of [
+    "var PARAMS = { a: 1 }; RESULT = [PARAMS.a];",
+    "var /* c */ PARAMS; RESULT = [];",
+    "var a = 1, PARAMS = 2; RESULT = [PARAMS];",
+    "if (true) { var PARAMS = 1; } RESULT = [PARAMS];",
+    "var f = function() { var local = 1; }, PARAMS = 2; RESULT = [PARAMS];",
+  ]) {
+    assert.equal(sentFor(declaresParams), declaresParams, declaresParams);
+  }
 });
 
 function agentListXml(rawJson: string | null): unknown {
@@ -439,6 +470,8 @@ test("agents.run: wait:false, защита от дубля, отмена, тай
       assert.equal(res.error?.details?.started, true);
       assert.equal(res.error?.details?.threadId, threadId);
       assert.equal(res.error?.details?.roleUID, roleUID);
+      assert.equal(res.error?.details?.causeCode, "PLATFORM_SOAP-FAULT");
+      assert.equal(res.error?.details?.status, 500);
       assert.equal(server.calls.filter((c) => c.id === "web.rpc.call").length, 1);
     } finally {
       await runtime.close();
@@ -1192,7 +1225,22 @@ test("подсказки SCRIPT_FAILED и SCRIPT_RESPONSE направляют �
       /функции библиотеки.*rpc\.list.*rpc\.describe.*не подбирать/,
     ],
     ["Result is not an array\n(Unknown source, line 1)", /RESULT = \[\]/],
-    ["JavaScript syntax error.\nUnknown source, line 1", /SP-XML Script.*var.*=>/],
+    ["let not defined\n(Unknown source, line 1)", /SP-XML Script.*var.*let.*const.*=>/],
+    ["const not defined\n(Unknown source, line 1)", /SP-XML Script.*var.*let.*const.*=>/],
+    [
+      "JavaScript syntax error.\nUnknown source, line 1",
+      /именованные функции function name.*шаблонные строки.*тернарный оператор.*файлом или через stdin/,
+    ],
+    ["Property is read-only: fullname\n(Unknown source, line 2)", /computed:true.*schema\.get/],
+    [
+      "Variable row already declared\n(Unknown source, line 3)",
+      /повторное var.*один раз до цикла или блока/,
+    ],
+    [
+      "Неизвестная ошибка\n(XQuery(), Unknown source, line 1)",
+      /schema\.types.*schema\.get.*runtime\.query/,
+    ],
+    ["Ошибка в XQuery('for $e in bad return $e')", /schema\.types.*schema\.get.*runtime\.query/],
   ];
   for (const [errorText, expected] of cases) {
     const fixtureValue = fixture(
@@ -1207,9 +1255,15 @@ test("подсказки SCRIPT_FAILED и SCRIPT_RESPONSE направляют �
       const result = await fixtureValue.runtime.call("execute.script", { code: "RESULT = [];" });
       assert.equal(result.error?.code, "SCRIPT_FAILED");
       assert.match(result.error?.hint ?? "", expected, errorText);
+      if (errorText.startsWith("JavaScript syntax error.")) {
+        assert.doesNotMatch(result.error?.hint ?? "", /\blet\b|\bconst\b|=>/);
+      }
       // В MCP schema.get переводится в hcm_schema, в CLI — в wtctl schema / wtctl rpc list / describe.
       if (errorText.includes("Unknown object property: bad_field")) {
-        assert.match(errorInFrontendTerms(result, "mcp").error?.hint ?? "", /hcm_schema/);
+        assert.match(
+          errorInFrontendTerms(result, "mcp").error?.hint ?? "",
+          /hcm_schema.*rpc\.list.*rpc\.describe/,
+        );
         assert.match(
           errorInFrontendTerms(result, "cli").error?.hint ?? "",
           /wtctl schema.*wtctl rpc list.*wtctl rpc describe/,
@@ -1235,9 +1289,39 @@ test("подсказки SCRIPT_FAILED и SCRIPT_RESPONSE направляют �
           err.code === "SCRIPT_RESPONSE" &&
           typeof err.hint === "string" &&
           /x \+ ''/.test(err.hint) &&
-          /StrDate/.test(err.hint)
+          /StrDate/.test(err.hint) &&
+          /0x20/.test(err.hint) &&
+          /Base64Encode/.test(err.hint)
         );
       },
     );
+  }
+});
+
+test("scriptResult добавляет notes только когда все элементы непустого массива — пустые объекты {}", () => {
+  const fromResult = (resultBody: string) =>
+    scriptResult(
+      parseXml(resultXml(fields.replace(/<result .*<\/result>/, resultBody))),
+      syntheticExecutionId,
+    );
+
+  const singleEmpty = fromResult('<result VALUE-TYPE="Array"><e VALUE-TYPE="Object"/></result>');
+  assert.deepEqual(singleEmpty.result, [{}]);
+  assert.equal(singleEmpty.notes?.length, 1);
+  assert.match(singleEmpty.notes![0]!, /String\(\).*Date.*x \+ ''.*StrDate\(d\)/);
+
+  const manyEmpty = fromResult(
+    '<result VALUE-TYPE="Array"><e VALUE-TYPE="Object"/><e VALUE-TYPE="Object"/></result>',
+  );
+  assert.equal(manyEmpty.notes?.length, 1);
+
+  for (const clean of [
+    '<result VALUE-TYPE="Array"/>',
+    '<result VALUE-TYPE="Array"><e VALUE-TYPE="Object"><a VALUE-TYPE="string">x</a></e></result>',
+    '<result VALUE-TYPE="Array"><e VALUE-TYPE="Object"/><e VALUE-TYPE="Object"><a VALUE-TYPE="string">x</a></e></result>',
+    '<result VALUE-TYPE="Array"><e VALUE-TYPE="null"/></result>',
+    '<result VALUE-TYPE="Array"><e VALUE-TYPE="Array"/></result>',
+  ]) {
+    assert.equal(fromResult(clean).notes, undefined, clean);
   }
 });

@@ -809,7 +809,7 @@ type AgentRunStatus = "running" | "finished" | "cancelled" | "unknown"
 | Поле | Тип | Описание |
 | --- | --- | --- |
 | `name` | `string` | Имя подключения; оно же в meta.connection ответов. |
-| `outputLimitBytes` | `number` | Предел ответа в байтах: больший ответ сохраняется локально; loadConfig ставит 24 КБ, не больше 1 МБ. |
+| `outputLimitBytes` | `number` | Предел ответа в байтах: больший ответ сохраняется локально; loadConfig ставит 24 КБ, не больше 32 МБ. |
 | `runtimeDir` | `string` | Папка сохранённых результатов и журнала записей. |
 | `permissions` | `{…}` | Права подключения. Чтение разрешено всегда. |
 | `permissions.write` | `boolean` | Право на запись: создание, правку и удаление объектов и файлов. |
@@ -837,7 +837,7 @@ type AgentRunStatus = "running" | "finished" | "cancelled" | "unknown"
 | `password?` | `string` | Пароль учётной записи. В ответы и ошибки не попадает. |
 | `timeoutMs?` | `number` | Предел времени одного запроса к серверу, мс; loadConfig ставит 30000. |
 | `maxResponseBytes?` | `number` | Предел тела ответа сервера в байтах; loadConfig ставит 32 МБ. |
-| `outputLimitBytes?` | `number` | Предел ответа в байтах: больший ответ сохраняется локально; loadConfig ставит 24 КБ, не больше 1 МБ. |
+| `outputLimitBytes?` | `number` | Предел ответа в байтах: больший ответ сохраняется локально; loadConfig ставит 24 КБ, не больше 32 МБ. |
 | `runtimeDir?` | `string` | Папка сохранённых результатов и журнала записей. |
 | `resultsMaxBytes?` | `number` | Предел сохранённых результатов подключения в байтах, приблизительный; 0 — без предела, по умолчанию 1 ГБ. |
 | `resultsMaxAgeDays?` | `number` | Сколько дней хранятся сохранённые результаты; 0 — без срока, по умолчанию 7. |
@@ -1162,7 +1162,7 @@ type JsonSchema = Readonly<Record<string, unknown>>
 | Поле | Тип | Описание |
 | --- | --- | --- |
 | `cursor?` | `string` | cursor прошлого ответа; без него — последние 10 событий и новый cursor. |
-| `file` | `string` | Имя файла лога из listLogs. |
+| `file` | `string` | Имя файла лога или короткое имя типа лога (например xhttp) из listLogs. |
 | `tailBytes?` | `number` | Сколько байт с конца файла читать; по умолчанию: у readLog — сколько помещается в ответ, у searchLogs и followLog — до 512 КБ. Вместе с full не задаётся. |
 | `full?` | `boolean` | Читать весь файл, а не конец. |
 
@@ -1223,7 +1223,7 @@ type LogLevel = "normal" | "debug" | "info" | "warning" | "error" | "critical"
 
 | Поле | Тип | Описание |
 | --- | --- | --- |
-| `file` | `string` | Имя файла лога из listLogs. |
+| `file` | `string` | Имя файла лога или короткое имя типа лога (например xhttp) из listLogs. |
 | `tailBytes?` | `number` | Сколько байт с конца файла читать; по умолчанию: у readLog — сколько помещается в ответ, у searchLogs и followLog — до 512 КБ. Вместе с full не задаётся. |
 | `full?` | `boolean` | Читать весь файл, а не конец. |
 
@@ -1249,7 +1249,7 @@ type LogResetReason = "overlap-not-found" | "file-size-decreased" | "ambiguous-o
 | `limit?` | `number` | Событий на странице, 1–1000; по умолчанию 100. |
 | `newestFirst?` | `boolean` | Сначала новейшие совпадения; offset тогда считается с конца файла. |
 | `expectedFingerprint?` | `string` | fingerprint прошлой страницы: если файл изменился, ошибка LOG_CHANGED. |
-| `file` | `string` | Имя файла лога из listLogs. |
+| `file` | `string` | Имя файла лога или короткое имя типа лога (например xhttp) из listLogs. |
 | `tailBytes?` | `number` | Сколько байт с конца файла читать; по умолчанию: у readLog — сколько помещается в ответ, у searchLogs и followLog — до 512 КБ. Вместе с full не задаётся. |
 | `full?` | `boolean` | Читать весь файл, а не конец. |
 
@@ -1835,6 +1835,7 @@ ScriptData<T = unknown>
 | `result` | `readonly T[]` | Массив RESULT из кода; числа и логические значения приходят строками. Дату нужно приводить к строке в самом коде (StrDate, StrXmlDate): на части версий сервера она в ответ не попадает. |
 | `columns?` | `readonly unknown[]` | Описания столбцов, если сервер их вернул. |
 | `data?` | `Readonly<Record<string, unknown>>` | Дополнительные данные коллекции, если сервер их вернул. |
+| `notes?` | `readonly string[]` | Пояснения к результату (например, при потере значений String() или Date). |
 | `executionId` | `string` | Имя несохранённой коллекции, несшей код; оно попадает в строки лога сервера. |
 
 ### ServerCatalogLimit

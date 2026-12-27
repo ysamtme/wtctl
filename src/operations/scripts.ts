@@ -1,6 +1,7 @@
 import { HcmError } from "../errors.js";
 import { withRequestSignal } from "../hcm-server.js";
 import { boolean, operation, schema, string, type OperationContext } from "../operation.js";
+import { WsHcmApiError } from "../protocol/error.js";
 import {
   DEFAULT_AGENT_STATUS_LIMIT,
   MAX_AGENT_STATUS_LIMIT,
@@ -117,7 +118,7 @@ export const scriptOperations = [
       }
 
       // run_agent записал строки запуска или отказа в лог agent: следующее чтение лога дожидается сервера.
-      context.logs.serverWroteLog();
+      context.logs.serverWroteLog("agent");
 
       if (launch.kind === "refused") {
         return {
@@ -177,7 +178,14 @@ export const scriptOperations = [
           ...(launch.roleUID !== undefined ? { initialRoleUID: launch.roleUID } : {}),
           initialStartedAt: launch.startedAt,
         });
-      } catch {
+      } catch (error) {
+        const causeCode =
+          error instanceof WsHcmApiError
+            ? `PLATFORM_${error.kind.toUpperCase()}`
+            : error instanceof HcmError
+              ? error.code
+              : undefined;
+        const status = error instanceof WsHcmApiError ? error.status : undefined;
         throw new HcmError(
           "AGENT_STATUS_FAILED",
           "Агент сервера запущен, но проверить его состояние не удалось.",
@@ -187,6 +195,8 @@ export const scriptOperations = [
             threadId: launch.threadId,
             ...(launch.roleUID !== undefined ? { roleUID: launch.roleUID } : {}),
             startedAt: launch.startedAt,
+            ...(causeCode !== undefined ? { causeCode } : {}),
+            ...(status !== undefined ? { status } : {}),
           },
           "confirmed",
         );
@@ -221,7 +231,7 @@ export const scriptOperations = [
         };
       }
 
-      context.logs.serverWroteLog();
+      context.logs.serverWroteLog("agent");
       const record = waited.record;
       const roleUID = record.roleUID ?? launch.roleUID;
       return {
@@ -420,7 +430,7 @@ export const scriptOperations = [
         },
         call.outcome,
       );
-      context.logs.serverWroteLog();
+      context.logs.serverWroteLog("agent");
 
       return {
         cancelled: true,

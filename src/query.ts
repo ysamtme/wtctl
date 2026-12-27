@@ -104,13 +104,17 @@ export function catalogQuery(
   for (const [field, condition] of Object.entries(inputObject(where, "where"))) {
     const path = `$elem/${identifier(field, "поле условия")}`;
     const type = types?.get(field);
-    // «Поле пусто» требует обеих форм. Поле с несколькими значениями: на PostgreSQL его находит
-    // только IsEmpty; на MS SQL IsEmpty пропускает заполненное, а затем опустошённое, а = ''
-    // находит. У «не пусто» такой пары нет: != '' совпадает со всеми строками на MS SQL
+    const nonString = type === "integer" || type === "real" || type === "date" || type === "bool";
+    // «Поле пусто» для строкового или неизвестного поля требует обеих форм: на PostgreSQL
+    // многозначное поле находит только IsEmpty, а на MS SQL IsEmpty пропускает заполненное,
+    // а затем опустошённое. Для нестроковых типов сравнение = '' отвергается PostgreSQL.
+    // У «не пусто» такой пары нет: != '' совпадает со всеми строками на MS SQL
     // и ни с одной на PostgreSQL.
     const equals = (value: unknown): string =>
       value === "" || value === null
-        ? `(${path} = '' or IsEmpty(${path}) = true())`
+        ? nonString
+          ? `IsEmpty(${path}) = true()`
+          : `(${path} = '' or IsEmpty(${path}) = true())`
         : `${path} = ${literal(value, type)}`;
     if (condition !== null && typeof condition === "object") {
       const operators = Object.entries(inputObject(condition, "условие"));

@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
+import type { OperationError, OperationResult } from "./contracts.js";
 import { HcmError, inputObject, requiredString } from "./errors.js";
+import { currentRequestSignal, sleepAbortable } from "./hcm-server.js";
 import { escapeXml, findXmlNode } from "./protocol/xml.js";
 import { decodeRpcValue, rpcValue } from "./server-value.js";
 
@@ -29,22 +31,7 @@ export interface AgentWaitClock {
 
 const DEFAULT_AGENT_WAIT_CLOCK: AgentWaitClock = {
   now: () => Date.now(),
-  sleep: (ms, signal) =>
-    new Promise((resolve) => {
-      if (signal?.aborted) {
-        resolve();
-        return;
-      }
-      const onAbort = () => {
-        clearTimeout(timer);
-        resolve();
-      };
-      const timer = setTimeout(() => {
-        signal?.removeEventListener("abort", onAbort);
-        resolve();
-      }, ms);
-      signal?.addEventListener("abort", onAbort, { once: true });
-    }),
+  sleep: sleepAbortable,
 };
 
 let agentWaitClock: AgentWaitClock = DEFAULT_AGENT_WAIT_CLOCK;
@@ -65,8 +52,212 @@ export interface ScriptData<T = unknown> {
   readonly columns?: readonly unknown[];
   /** Дополнительные данные коллекции, если сервер их вернул. */
   readonly data?: Readonly<Record<string, unknown>>;
+  /** Пояснения к результату (например, при потере значений String() или Date). */
+  readonly notes?: readonly string[];
   /** Имя несохранённой коллекции, несшей код; оно попадает в строки лога сервера. */
   readonly executionId: string;
+}
+
+/** Ответ executeJson. */
+export interface ScriptJsonData<T = unknown> {
+  /** Разобранное значение переменной RESULT с сохранением типов number, boolean и null. */
+  readonly result: T;
+  /** Имя несохранённой коллекции, несшей код; оно попадает в строки лога сервера. */
+  readonly executionId: string;
+}
+
+/** @internal */
+export function scriptStoredResultId(result: OperationResult): string | undefined {
+  const id = result.meta.resultId ?? (result.data as { resultId?: unknown } | null)?.resultId;
+  return typeof id === "string" ? id : undefined;
+}
+
+/** @internal */
+export const localOperationFailure = (
+  operationId: string,
+  connection: string,
+  startedAt: number,
+  error: OperationError,
+): OperationResult => ({
+  ok: false,
+  error,
+  meta: { operationId, connection, durationMs: Math.round(performance.now() - startedAt) },
+});
+
+/** Дочитывает сохранённый JSON-результат целиком постранично через results.read. @internal */
+export async function readAllStoredJson(
+  readPage: (offset: number) => Promise<OperationResult>,
+  resultId: string,
+  options: { readonly connection: string; readonly signal?: AbortSignal },
+): Promise<OperationResult> {
+  const startedAt = performance.now();
+  let connection = options.connection;
+  const fail = (code: string, message: string, details?: Readonly<Record<string, unknown>>) =>
+    localOperationFailure("results.read", connection, startedAt, {
+      code,
+      message,
+      retryable: false,
+      ...(details ? { details } : {}),
+    });
+  const chunks: string[] = [];
+  let offset: number | undefined = 0;
+  while (offset !== undefined) {
+    if (options.signal?.aborted) return fail("ABORTED", "Чтение сохранённого результата прервано.");
+    const chunk = await readPage(offset);
+    connection = chunk.meta.connection;
+    if (!chunk.ok) return chunk;
+    const data = chunk.data as { text?: unknown; format?: unknown; nextOffset?: unknown } | null;
+    if (data?.format !== "json" || typeof data.text !== "string")
+      return fail("RESULT_INVALID", "Сохранённый результат вернул неожиданный формат страницы.", {
+        resultId,
+      });
+    chunks.push(data.text);
+    if (data.nextOffset === undefined) offset = undefined;
+    else if (Number.isSafeInteger(data.nextOffset) && (data.nextOffset as number) > offset)
+      offset = data.nextOffset as number;
+    else
+      return fail(
+        "RESULT_INVALID",
+        "Сохранённый результат вернул неверное смещение следующей страницы.",
+        { resultId },
+      );
+  }
+  if (options.signal?.aborted) return fail("ABORTED", "Чтение сохранённого результата прервано.");
+  try {
+    return {
+      ok: true,
+      data: JSON.parse(chunks.join("")),
+      meta: {
+        operationId: "results.read",
+        connection,
+        durationMs: Math.round(performance.now() - startedAt),
+      },
+    };
+  } catch {
+    return fail("RESULT_INVALID", "Сохранённый результат не разбирается как JSON.", { resultId });
+  }
+}
+
+/**
+ * Выполнение SP-XML Script с EncodeJson(RESULT) для SDK и CLI: сохраняет номера строк кода,
+ * дочитывает усечённый результат, разбирает JSON с типами и держит mutationOutcome:"confirmed".
+ * @internal
+ */
+export async function executeScriptJson(
+  call: (id: string, args: Record<string, unknown>) => Promise<OperationResult>,
+  code: unknown,
+  params: unknown,
+  options: {
+    readonly connection: string;
+    readonly signal?: AbortSignal;
+    readonly readStoredHint?: string;
+  },
+): Promise<OperationResult> {
+  const startedAt = performance.now();
+  if (options.signal?.aborted)
+    return localOperationFailure("execute.script", options.connection, startedAt, {
+      code: "ABORTED",
+      message: "Выполнение кода на сервере прервано.",
+      retryable: false,
+      mutationOutcome: "not_sent",
+    });
+  if (typeof code !== "string" || !code.trim())
+    return localOperationFailure("execute.script", options.connection, startedAt, {
+      code: "INVALID_ARGUMENT",
+      message: "code: нужна непустая строка.",
+      retryable: false,
+      mutationOutcome: "not_sent",
+      details: { path: "code" },
+    });
+  // Суффикс после перевода строки сохраняет номера строк кода; ES6 и права проверяет execute.script.
+  const field = `__wtctl_json_${randomUUID().replaceAll("-", "")}`;
+  const raw = await call("execute.script", {
+    code: `${code}\n;RESULT = [{ ${field}: EncodeJson(RESULT) }];`,
+    ...(params === undefined ? {} : { params }),
+  });
+  if (!raw.ok) return raw;
+  const confirmedFail = (
+    errCode: string,
+    message: string,
+    hint: string,
+    details?: Readonly<Record<string, unknown>>,
+    connection = raw.meta.connection,
+  ) =>
+    localOperationFailure(raw.meta.operationId, connection, startedAt, {
+      code: errCode,
+      message,
+      hint: `Код уже выполнен на сервере: не повторять без проверки. ${hint}`,
+      retryable: false,
+      mutationOutcome: "confirmed",
+      ...(details ? { details } : {}),
+    });
+  let scriptData = raw.data;
+  if (raw.meta.truncated === true) {
+    const resultId = scriptStoredResultId(raw);
+    if (!resultId)
+      return confirmedFail(
+        "RESULT_TRUNCATED",
+        "Код выполнен, но полный результат отсутствует в ответе.",
+        "Проверить meta и настройку outputLimitBytes.",
+      );
+    const full = await readAllStoredJson(
+      (offset) => call("results.read", { resultId, offset, limit: 65536, format: "json" }),
+      resultId,
+      options,
+    );
+    if (!full.ok || full.meta.truncated === true) {
+      const readError = full.ok ? undefined : full.error;
+      const hint = options.readStoredHint ?? "Сохранённый ответ читает results.read по resultId.";
+      return confirmedFail(
+        readError?.code ?? "SCRIPT_RESPONSE",
+        readError?.message ?? "Код выполнен, но не удалось дочитать сохранённый результат JSON.",
+        `${hint}${readError?.hint ? ` ${readError.hint}` : ""}`,
+        { ...(readError?.details ?? {}), resultId },
+        full.meta.connection,
+      );
+    }
+    scriptData = full.data;
+  }
+  const record = scriptData as { executionId?: unknown; result?: unknown } | null;
+  const executionId = typeof record?.executionId === "string" ? record.executionId : undefined;
+  const first =
+    Array.isArray(record?.result) && record.result.length === 1 ? record.result[0] : undefined;
+  const firstObj =
+    first && typeof first === "object" && !Array.isArray(first)
+      ? (first as Record<string, unknown>)
+      : undefined;
+  const encoded =
+    firstObj &&
+    Object.hasOwn(firstObj, field) &&
+    Object.keys(firstObj).length === 1 &&
+    typeof firstObj[field] === "string"
+      ? (firstObj[field] as string)
+      : undefined;
+  if (encoded === undefined || executionId === undefined)
+    return confirmedFail(
+      "SCRIPT_RESPONSE",
+      "Код выполнен, но сервер вернул результат в неожиданном виде.",
+      "Не использовать return на верхнем уровне кода и присвоить сериализуемое значение переменной RESULT.",
+      executionId === undefined ? undefined : { executionId },
+    );
+  try {
+    return {
+      ok: true,
+      data: { result: JSON.parse(encoded), executionId },
+      meta: {
+        operationId: raw.meta.operationId,
+        connection: raw.meta.connection,
+        durationMs: Math.round(performance.now() - startedAt),
+      },
+    };
+  } catch {
+    return confirmedFail(
+      "SCRIPT_RESPONSE",
+      "Код выполнен, но сервер вернул некорректный JSON из EncodeJson(RESULT).",
+      "Проверить, что в RESULT нет несериализуемых объектов XmElem, Date или управляющих символов.",
+      { executionId },
+    );
+  }
 }
 
 /** PARAMS уходят в код текстом JSON; скрипт с SDK может передать и то, что JSON не записывает. */
@@ -182,21 +373,39 @@ function nextSameLineToken(source: string, start: number): number {
   return -1;
 }
 
+const FOLLOWED_BY_COLON = /(?:\s|\/\/[^\n]*|\/\*[\s\S]*?\*\/)*:/y;
+
+function hasColonAfter(source: string, index: number): boolean {
+  FOLLOWED_BY_COLON.lastIndex = index;
+  return FOLLOWED_BY_COLON.test(source);
+}
+
 /**
- * Ищет неподдерживаемые движком SP-XML конструкции ES6 (объявления `let`/`const` и стрелочные
- * функции `=>`) вне комментариев и строковых/шаблонных литералов.
- * @internal
+ * Однопроходный разбор кода SP-XML Script вне комментариев и строк: ищет неподдерживаемые
+ * конструкции ES6 (`let`/`const`/`=>`) и объявление `var PARAMS` на верхнем уровне.
  */
-export function findUnsupportedEs6(
-  code: string,
-): { readonly token: "let" | "const" | "=>"; readonly line: number } | undefined {
+function analyzeScript(code: string): {
+  readonly es6?: { readonly token: "let" | "const" | "=>"; readonly line: number };
+  readonly declaresParams: boolean;
+} {
   let line = 1;
   let prevChar = "";
   let prevWord = "";
   let prevContinuesExpr = false;
   let hadNewline = true;
-  // Глубина фигурных скобок внутри вложенных выражений ${...} шаблонных строк.
+  let inVar = false;
+  let expectVar = false;
+  let varDepth = 0;
+  let declaresParams = false;
+  let braceDepth = 0;
+  const fnDepths: number[] = [];
+  // 0: вне заголовка function; 1: ждём `(`; 2: внутри `(...)`; 3: ждём `{`.
+  let fnState: 0 | 1 | 2 | 3 = 0;
+  let fnParens = 0;
   const templateBraceDepths: number[] = [];
+  const endVarOnAsi = () => {
+    if (inVar && hadNewline && varDepth === 0 && !expectVar && !prevContinuesExpr) inVar = false;
+  };
 
   const scanTemplateText = (start: number): number => {
     let i = start;
@@ -262,6 +471,8 @@ export function findUnsupportedEs6(
       continue;
     }
     if (ch === "'" || ch === '"') {
+      endVarOnAsi();
+      if (fnState === 1 || fnState === 3) fnState = 0;
       const quote = ch;
       i++;
       while (i < code.length) {
@@ -282,6 +493,8 @@ export function findUnsupportedEs6(
       continue;
     }
     if (ch === "`") {
+      endVarOnAsi();
+      if (fnState === 1 || fnState === 3) fnState = 0;
       i = scanTemplateText(i + 1);
       continue;
     }
@@ -310,10 +523,12 @@ export function findUnsupportedEs6(
       continue;
     }
     if (ch === "=" && code[i + 1] === ">") {
-      return { token: "=>", line };
+      return { es6: { token: "=>", line }, declaresParams };
     }
     // Постфиксные/префиксные ++ и -- не считаются продолжением бинарного оператора через перенос строки.
     if ((ch === "+" || ch === "-") && code[i + 1] === ch) {
+      endVarOnAsi();
+      if (fnState === 1 || fnState === 3) fnState = 0;
       prevChar = ch;
       prevWord = "";
       prevContinuesExpr = false;
@@ -345,10 +560,10 @@ export function findUnsupportedEs6(
             while (end < code.length && isIdentPart(code[end]!)) end++;
             const nextWord = code.slice(nextIndex, end);
             if (!ES6_KEYWORDS_NOT_BINDING.has(nextWord)) {
-              return { token: word, line };
+              return { es6: { token: word, line }, declaresParams };
             }
           } else if (nextChar === "{") {
-            return { token: word, line };
+            return { es6: { token: word, line }, declaresParams };
           } else if (nextIndex > i && nextChar === "[") {
             // Отличаем деструктуризацию `let [a, b] = ...` от индексации `const [0]` в выражении.
             const inside = nextSameLineToken(code, nextIndex + 1);
@@ -360,9 +575,24 @@ export function findUnsupportedEs6(
               insideChar === "," ||
               insideChar === "."
             ) {
-              return { token: word, line };
+              return { es6: { token: word, line }, declaresParams };
             }
           }
+        }
+      }
+      if (word === "function" && prevChar !== "." && !hasColonAfter(code, i)) fnState = 1;
+      else if (fnState === 3) fnState = 0;
+      if (!fnDepths.length) {
+        if (word === "var" && prevChar !== "." && !hasColonAfter(code, i)) {
+          inVar = true;
+          expectVar = true;
+          varDepth = 0;
+        } else if (inVar) {
+          if (varDepth === 0 && expectVar) {
+            if (word === "PARAMS") declaresParams = true;
+            expectVar = false;
+          } else if (varDepth === 0 && word === "in") inVar = false;
+          else endVarOnAsi();
         }
       }
       prevChar = word[word.length - 1]!;
@@ -371,13 +601,54 @@ export function findUnsupportedEs6(
       hadNewline = false;
       continue;
     }
+    if (fnState === 1) {
+      if (ch === "(") {
+        fnState = 2;
+        fnParens = 1;
+      } else fnState = 0;
+    } else if (fnState === 2) {
+      if (ch === "(") fnParens++;
+      else if (ch === ")" && --fnParens === 0) fnState = 3;
+    } else if (fnState === 3 && ch !== "{") fnState = 0;
+    if (ch === "{") {
+      braceDepth++;
+      if (fnState === 3) {
+        fnDepths.push(braceDepth);
+        fnState = 0;
+      }
+    } else if (ch === "}") {
+      if (fnDepths.at(-1) === braceDepth) fnDepths.pop();
+      if (braceDepth > 0) braceDepth--;
+    }
+    if (inVar) {
+      if (ch === ";" && varDepth === 0) inVar = expectVar = false;
+      else if (ch === "," && varDepth === 0) expectVar = true;
+      else if (ch === "(" || ch === "[" || ch === "{") {
+        endVarOnAsi();
+        if (inVar) varDepth++;
+      } else if (ch === ")" || ch === "]" || ch === "}") {
+        if (varDepth > 0) varDepth--;
+        else inVar = expectVar = false;
+      } else if (!EXPR_CONTINUATION_CHARS.has(ch) && ch !== "." && ch !== ":") endVarOnAsi();
+    }
     prevChar = ch;
     prevWord = "";
     prevContinuesExpr = EXPR_CONTINUATION_CHARS.has(ch);
     hadNewline = false;
     i++;
   }
-  return undefined;
+  return { declaresParams };
+}
+
+/**
+ * Ищет неподдерживаемые движком SP-XML конструкции ES6 (объявления `let`/`const` и стрелочные
+ * функции `=>`) вне комментариев и строковых/шаблонных литералов.
+ * @internal
+ */
+export function findUnsupportedEs6(
+  code: string,
+): { readonly token: "let" | "const" | "=>"; readonly line: number } | undefined {
+  return analyzeScript(code).es6;
 }
 
 /**
@@ -392,24 +663,28 @@ export function prepareScript(
   executionId: string;
 } {
   const source = requiredString(value, "code");
-  const es6 = findUnsupportedEs6(source);
-  if (es6) {
-    const what = es6.token === "=>" ? "стрелочная функция (=>)" : `объявление ${es6.token}`;
+  const scan = analyzeScript(source);
+  if (scan.es6) {
+    const what =
+      scan.es6.token === "=>" ? "стрелочная функция (=>)" : `объявление ${scan.es6.token}`;
     throw new HcmError(
       "SCRIPT_FAILED",
-      `В коде SP-XML Script на строке ${es6.line} использована неподдерживаемая конструкция ES6: ${what}.`,
+      `В коде SP-XML Script на строке ${scan.es6.line} использована неподдерживаемая конструкция ES6: ${what}.`,
       "Код не отправлялся на сервер: данные не менялись. В SP-XML Script для переменных используется var, вместо стрелочных функций — именованные функции function name(…) { … } или циклы for.",
-      { line: es6.line, token: es6.token },
+      { line: scan.es6.line, token: scan.es6.token },
       "not_sent",
     );
   }
   // Base64 защищает любой текст от правил строк языка; та же строка сохраняет номера
-  // строк кода вызывающего в сообщениях об ошибках.
-  const code =
-    (params === undefined
-      ? ""
-      : `var PARAMS = ParseJson(DecodeCharset(Base64Decode("${Buffer.from(paramsJson(params)).toString("base64")}"), "utf-8")); `) +
-    source;
+  // строк кода вызывающего в сообщениях об ошибках. При отсутствии params объявляется пустой
+  // PARAMS (если код сам не объявляет var PARAMS), чтобы обращение к PARAMS не падало с not defined.
+  const prefix =
+    params === undefined
+      ? scan.declaresParams
+        ? ""
+        : "var PARAMS = {}; "
+      : `var PARAMS = ParseJson(DecodeCharset(Base64Decode("${Buffer.from(paramsJson(params)).toString("base64")}"), "utf-8")); `;
+  const code = prefix + source;
   const marker = `hcm_inline_${randomUUID().replaceAll("-", "")}`;
   const xml = `<remote_collection SPXML-FORM="${FORM}" SPXML-FORM-ELEM="remote_collection"><code>${marker}</code><name>${marker}</name><use_cache>0</use_cache><script>${escapeXml(code)}</script></remote_collection>`;
   return { request: { target: TARGET, args: [{ lexicalValue: { xml } }] }, executionId: marker };
@@ -970,7 +1245,7 @@ export async function waitForAgentThread(
       }
       delay = Math.min(delay, graceRemaining);
     }
-    await clock.sleep(delay);
+    await clock.sleep(delay, currentRequestSignal());
   }
 }
 
@@ -1021,17 +1296,26 @@ function scriptFailureAdvice(reason: string): string {
   if (/^(?:Unknown object property|Unknown method|Unknown member)\b/im.test(reason)) {
     return 'Имена полей и методов формы показывает schema.get (include:["methods"]), функции библиотек и их код — rpc.list и rpc.describe; не подбирать их повторными запусками.';
   }
-  if (
-    /^(?:let|const)\s+not defined\b/im.test(reason) ||
-    /^JavaScript syntax error\./im.test(reason)
-  ) {
+  if (/^(?:let|const)\s+not defined\b/im.test(reason)) {
     return "В SP-XML Script используется var; let, const и стрелочные функции (=>) не поддерживаются.";
+  }
+  if (/^JavaScript syntax error\./im.test(reason)) {
+    return "Проверить строку ошибки и предыдущую: в SP-XML Script нужны именованные функции function name(…), не поддерживаются шаблонные строки и тернарный оператор внутри литерала объекта; также проверить незакрытые скобки или кавычки. Многострочный код лучше передавать файлом или через stdin.";
+  }
+  if (/^Property is read-only\b/im.test(reason)) {
+    return "Поле только для чтения: сверить computed:true в schema.get и менять исходные поля.";
+  }
+  if (/^Variable\s+.+\s+already declared\b/im.test(reason)) {
+    return "В SP-XML Script повторное var в цикле или блоке даёт ошибку: объявить переменную один раз до цикла или блока.";
   }
   if (/^[A-Za-z_$][\w$]*\(\)\s+not defined\b/im.test(reason)) {
     return "Проверить имя и код функции библиотеки через rpc.list и rpc.describe; не подбирать имена повторными запусками.";
   }
   if (/^Result is not an array\b/im.test(reason)) {
     return "Нужно присвоить RESULT массив (например, RESULT = []), даже когда возвращать нечего.";
+  }
+  if (/(?:XQuery\s*\(|Неизвестная ошибка[\s\S]*XQuery)/i.test(reason)) {
+    return "Проверить имена каталога и полей через schema.types и schema.get или выполнить поиск через runtime.query.";
   }
   return "";
 }
@@ -1112,10 +1396,26 @@ export function scriptResult(response: unknown, executionId: string): ScriptData
       "Сервер вернул результат кода с неверными счётчиками total или ticks.",
     );
   const data = value.data as Record<string, unknown>;
+  const allEmptyObjects =
+    value.result.length > 0 &&
+    value.result.every(
+      (item) =>
+        item !== null &&
+        typeof item === "object" &&
+        !Array.isArray(item) &&
+        Object.keys(item as Record<string, unknown>).length === 0,
+    );
   return {
     result: value.result,
     ...(value.columns.length ? { columns: value.columns } : {}),
     ...(Object.keys(data).length ? { data } : {}),
+    ...(allEmptyObjects
+      ? {
+          notes: [
+            "Все элементы результата — пустые объекты {}: так бывает, когда значения приведены через String() или переданы как Date/XmElem и молча отброшены сервером. Использовать x + '' и StrDate(d).",
+          ],
+        }
+      : {}),
     executionId,
   };
 }

@@ -919,16 +919,45 @@ function logServer(size: number, requested: number[] = []): Script {
   };
 }
 
-test("текст лога сохраняется, даже когда помещается в ответ", async () => {
+test("короткое чтение лога не сохраняет файл результата, а большое сохраняется при превышении предела", async () => {
   const directory = await mkdtemp(join(tmpdir(), "hcm-mock-runs-"));
-  const { runtime } = fakeRuntime(logServer(100), { runtimeDir: directory });
+  const { runtime } = fakeRuntime(logServer(100), {
+    runtimeDir: directory,
+    outputLimitBytes: 4096,
+  });
   try {
-    const read = await runtime.call("logs.read", { file: logName, tailBytes: 512 });
-    assert.equal(read.ok, true);
-    assert.equal(read.meta.truncated, undefined);
-    assert.equal(typeof read.meta.resultId, "string");
+    const small = await runtime.call("logs.read", { file: logName, tailBytes: 512 });
+    assert.equal(small.ok, true);
+    assert.equal(small.meta.truncated, undefined);
+    assert.equal(small.meta.resultId, undefined);
   } finally {
     await runtime.close();
+  }
+  const bigBody = "10:00:01 " + "x".repeat(3000);
+  const { runtime: bigRuntime } = fakeRuntime(
+    {
+      "native.rpc.call": (args) => {
+        if (args.target === "tools_report.server_log_report")
+          return {
+            valueType: "string",
+            lexicalValue: `<data><rs><r><cs><c><t>L</t></c><c><t>01.10.2026</t></c><c><t>${logName}</t></c><c><t>${bigBody.length}</t><r>${bigBody.length}</r></c><c><t>xhttp</t></c><c><t>false</t></c><c><t>x-local://Logs/${logName}</t></c></cs></r></rs></data>`,
+          };
+        const bytes = Number((args.args as { lexicalValue: string }[])[1]!.lexicalValue);
+        return {
+          valueType: "string",
+          lexicalValue: `Показано последние ${bytes} байт файла. Для просмотра всего файла его нужно сохранить.\n${bigBody}`,
+        };
+      },
+    },
+    { runtimeDir: directory, outputLimitBytes: 1024 },
+  );
+  try {
+    const large = await bigRuntime.call("logs.read", { file: logName, full: true });
+    assert.equal(large.ok, true);
+    assert.equal(large.meta.truncated, true);
+    assert.equal(typeof large.meta.resultId, "string");
+  } finally {
+    await bigRuntime.close();
     await rm(directory, { recursive: true, force: true });
   }
 });

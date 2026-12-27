@@ -73,7 +73,7 @@ export function strictResponse(response: unknown): {
 }
 
 const SCRIPT_VALUE_HINT =
-  "В RESULT возвращать только простые значения, массивы и обычные объекты: строки как x + '' (не String()), даты через StrDate(d) или StrXmlDate(d), элементы и документы XML (XmElem, XmDoc) как отдельные поля или elem.Xml.";
+  "В RESULT возвращать только простые значения, массивы и обычные объекты: строки как x + '' (не String()), даты через StrDate(d) или StrXmlDate(d), элементы и документы XML (XmElem, XmDoc) как отдельные поля или elem.Xml; управляющие символы (< 0x20) и двоичные строки очищать или передавать через Base64Encode.";
 
 /** Сохраняет скалярные значения как записаны, в том числе каждое 64-битное целое и дату. */
 export function decodeRpcValue(value: unknown, depth = 0): unknown {

@@ -169,7 +169,7 @@ function thrown(action: () => unknown): unknown {
 const fields: [string, string, number | string, number | string][] = [
   ["timeoutMs", "WTCTL_TIMEOUT_MS", 5000, 0],
   ["maxResponseBytes", "WTCTL_MAX_RESPONSE_BYTES", 2048, 1000],
-  ["outputLimitBytes", "WTCTL_OUTPUT_LIMIT_BYTES", 1024, 2 * 1024 * 1024],
+  ["outputLimitBytes", "WTCTL_OUTPUT_LIMIT_BYTES", 1024, 32 * 1024 * 1024 + 1],
   ["runtimeDir", "WTCTL_RUNTIME_DIR", join(tmpdir(), "hcm-config-runtime"), ""],
   ["resultsMaxBytes", "WTCTL_RESULTS_MAX_BYTES", 0, 500],
   ["resultsMaxAgeDays", "WTCTL_RESULTS_MAX_AGE_DAYS", 3, 5000],
@@ -239,6 +239,11 @@ test("settings сильнее переменной, переменная сил�
     );
     delete process.env.WTCTL_OUTPUT_LIMIT_BYTES;
     assert.deepEqual([limit(), loadConfig({ configPath: file }).resultsMaxAgeDays], [24 * 1024, 7]);
+    assert.equal(limit({ outputLimitBytes: 8 * 1024 * 1024 }), 8 * 1024 * 1024);
+    assert.equal(limit({ outputLimitBytes: 32 * 1024 * 1024 }), 32 * 1024 * 1024);
+    assert.throws(() => limit({ outputLimitBytes: 32 * 1024 * 1024 + 1 }), {
+      code: "INVALID_CONFIG",
+    });
   });
 });
 

@@ -2,7 +2,7 @@ import { operation, schema, type OperationContext, type ReplyRules } from "../op
 import { scalar } from "../errors.js";
 import { findXmlNode } from "../protocol/xml.js";
 import { parsePhysicalDocumentId } from "../protocol/physical-documents.js";
-import { checkServer, type CheckData } from "../self-check.js";
+import { checkHasNetworkLoss, checkServer, type CheckData } from "../self-check.js";
 import { rpcArgument } from "../server-value.js";
 import { readServerInfo } from "../server-info.js";
 
@@ -19,6 +19,7 @@ const checkFailed: NonNullable<ReplyRules["failed"]> = (data) => {
     hint:
       check.checks.find((item) => item.result === "failed")?.reason ?? "Причины — в data.checks.",
     retryable: false,
+    ...(checkHasNetworkLoss(check) ? { details: { networkLoss: true } } : {}),
   };
 };
 

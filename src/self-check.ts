@@ -36,6 +36,13 @@ type Invoke = (id: string, args: Record<string, unknown>, signal?: AbortSignal) 
 /** Шаг не прошёл по причине, которую проба называет сама. */
 class CheckFailure extends Error {}
 
+const networkLossChecks = new WeakSet<CheckData>();
+
+/** @internal */
+export function checkHasNetworkLoss(data: CheckData): boolean {
+  return networkLossChecks.has(data);
+}
+
 /**
  * Фиксированные пробы не сохраняют в отчёте ни payload сервера, ни тексты ошибок.
  * @internal
@@ -89,6 +96,15 @@ export async function checkServer(config: ConnectionConfig, invoke: Invoke): Pro
       report.checks.push({ name, result: "ok" });
     } catch (error) {
       const status = error instanceof WsHcmApiError ? error.status : undefined;
+      if (
+        late ||
+        (error instanceof WsHcmApiError &&
+          error.kind === "http" &&
+          (status === undefined ||
+            (name !== "portal" && (status === 502 || status === 503 || status === 504))))
+      ) {
+        networkLossChecks.add(report);
+      }
       // Первый шаг — там, где проявляется неверный адрес, остановленный сервер или неверный пароль.
       const explained =
         error instanceof WsHcmApiError && (name === "login" || status === undefined)

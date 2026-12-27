@@ -395,3 +395,35 @@ test("после serverWroteLog чтение архивного лога за п
   assert.equal(read.text, "text");
   assert.ok(Date.now() - started < 120, "архивный файл не должен ждать busyMs");
 });
+
+test("busyUntil разделён по типу лога: ошибка в xhttp не задерживает чтение auth-events и других логов", async () => {
+  const xhttpFile = "xhttp_2026-09-30.log";
+  const authFile = "auth-events_2026-09-30.log";
+  const twoTypes = `<data><rs>${[
+    ["Лог", "30.09.2026", xhttpFile, size, "xhttp", "false", `x-local://Logs/${xhttpFile}`],
+    ["Вход", "30.09.2026", authFile, size, "sql", "false", `x-local://Logs/${authFile}`],
+  ]
+    .map((cells) => `<r><cs>${cells.map((v) => `<c><t>${escapeXml(v)}</t></c>`).join("")}</cs></r>`)
+    .join("")}</rs></data>`;
+  const reader = new LogReader(
+    {
+      call: async (_id, args) => ({
+        valueType: "string",
+        lexicalValue:
+          String(args.target) === "tools_report.server_log_report" ? twoTypes : notice + "text",
+      }),
+    },
+    { maxResponseBytes: 65536, logBusyMs: 180 },
+  );
+  reader.serverWroteLog();
+  const t1 = Date.now();
+  await reader.read({ file: authFile, tailBytes: 512 });
+  assert.ok(Date.now() - t1 < 100);
+  const t2 = Date.now();
+  await reader.read({ file: xhttpFile, tailBytes: 512 });
+  assert.ok(Date.now() - t2 >= 120);
+  reader.serverWroteLog("agent");
+  const t3 = Date.now();
+  await reader.read({ file: xhttpFile, tailBytes: 512 });
+  assert.ok(Date.now() - t3 < 100);
+});

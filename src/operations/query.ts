@@ -1,4 +1,5 @@
 import { HcmError, boundedInteger, inputObject, requiredString } from "../errors.js";
+import { loginFailed } from "../native/gateway.js";
 import {
   fields,
   isStepReference,
@@ -29,9 +30,9 @@ const queryEffect: EffectFor = (args) =>
   isStepReference(args) || args.query !== undefined ? "execute" : "read";
 
 /**
- * Типы полей каталога, которые читаются, только когда условие содержит значение, записанное
- * как дата, число или ID: такое значение должно дойти до поля даты как date('…'), до числового
- * поля — без кавычек, а до строкового — строкой, и отличить их может только форма.
+ * Типы полей каталога, которые читаются, только когда условие содержит значение, зависящее от
+ * типа поля: дата (`date('…')`), число/ID без кавычек или проверка пустоты (`null`/`""`, для
+ * нестроковых полей без `= ''`, который отвергает PostgreSQL).
  */
 async function fieldTypes(
   catalogShape: () => Promise<DataShape | undefined>,
@@ -39,13 +40,21 @@ async function fieldTypes(
   where: unknown,
 ): Promise<ReadonlyMap<string, string> | undefined> {
   if (typeof catalog !== "string" || !where || typeof where !== "object") return undefined;
-  const values = Object.values(where).flatMap((condition) =>
-    condition && typeof condition === "object" ? Object.values(condition).flat() : [condition],
+  const typedValue = (value: unknown, checkEmpty: boolean) =>
+    looksLikeDate(value) ||
+    looksLikeReal(value) ||
+    looksLikeHexId(value) ||
+    (checkEmpty && (value === null || value === ""));
+  const needsTypes = Object.values(where).some((cond) =>
+    cond !== null && typeof cond === "object"
+      ? Object.entries(cond).some(
+          ([op, val]) =>
+            op !== "contains" &&
+            (Array.isArray(val) ? val : [val]).some((v) => typedValue(v, op !== "ne")),
+        )
+      : typedValue(cond, true),
   );
-  if (
-    !values.some((value) => looksLikeDate(value) || looksLikeReal(value) || looksLikeHexId(value))
-  )
-    return undefined;
+  if (!needsTypes) return undefined;
   const shape = await catalogShape();
   return shape?.types.size ? shape.types : undefined;
 }
@@ -132,9 +141,24 @@ export const queryOperations = [
           : context.server.read("native.lds.xQuery", request));
       } catch (error) {
         const refused = error instanceof WsHcmApiError && error.kind === "soap-fault";
-        let reason: HcmError | undefined;
+        const sqlRefused =
+          sql &&
+          error instanceof WsHcmApiError &&
+          error.status === 500 &&
+          error.requestSent !== false &&
+          !loginFailed(error) &&
+          (error.kind === "soap-fault" || error.kind === "http");
         // Отказ есть в логе сервера, как бы он тут ни назывался: чтение лога его дожидается.
-        if (refused) context.logs.serverWroteLog();
+        if (refused || sqlRefused) context.logs.serverWroteLog();
+        if (sqlRefused) {
+          throw new HcmError(
+            `PLATFORM_${error.kind.toUpperCase()}`,
+            "Сервер отклонил SQL-запрос (HTTP 500).",
+            'Сервер отклонил SQL-запрос через LDS: проверить синтаксис SQL или выполнить его через execute.script с XQuery("sql: …"). Подробности могут быть в логах spxml_unibridge и xhttp.',
+            { status: 500 },
+          );
+        }
+        let reason: HcmError | undefined;
         if (refused)
           for (const [catalog, fields] of args.query === undefined
             ? [
@@ -154,6 +178,16 @@ export const queryOperations = [
       }
       const read = queryPage(response, startPos, limit, args.fields, args.query !== undefined);
       const page = { ...read, items: read.items.map(withoutFalseOffset) as typeof read.items };
+      if (
+        args.query !== undefined &&
+        !sql &&
+        /^\s*select\b/i.test(query) &&
+        page.items.length === 0 &&
+        page.incomplete === true
+      ) {
+        page.hint =
+          'Запрос похож на SQL, но аргумент query принимает XQuery (например for $e in collaborators return $e). Выполнить SQL можно через execute.script с XQuery("sql: …").';
+      }
       // Пустая таблица базы пропускает неверное имя каталога: ответ пуст, а не отклонён.
       if (!page.items.length && args.query === undefined) {
         const missing = await context.schema
