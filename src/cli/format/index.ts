@@ -143,6 +143,7 @@ const TABULAR_OPERATIONS = new Set([
 
 const CLI_FORMAT_LABELS: Readonly<Record<string, string>> = {
   "cli.version": "wtctl version",
+  "cli.sdk.path": "wtctl sdk path",
   "cli.config.init": "wtctl config init",
   "cli.config.set": "wtctl config set",
   "cli.config.use": "wtctl config use",
@@ -178,7 +179,8 @@ export function assertFormatSupported(
   if (format !== "csv" && format !== "tsv") return;
   const supported =
     TABULAR_OPERATIONS.has(operationId) ||
-    (operationId === "objects.get" && args?.ids !== undefined);
+    ((operationId === "objects.get" || operationId === "objects.delete") &&
+      args?.ids !== undefined);
   if (!supported) {
     const label = commandLabel ?? CLI_FORMAT_LABELS[operationId] ?? operationId;
     throw new CliInputError(

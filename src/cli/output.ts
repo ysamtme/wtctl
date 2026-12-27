@@ -332,6 +332,7 @@ const OPERATION_LIST_KEYS: Readonly<Record<string, string>> = {
   "runtime.query": "items",
   "files.list": "items",
   "objects.get": "items",
+  "objects.delete": "items",
   "results.read": "items",
   "schema.types": "types",
   "schema.get": "fields",
@@ -343,6 +344,7 @@ const OPERATION_LIST_KEYS: Readonly<Record<string, string>> = {
   "runtime.check": "checks",
   "runtime.batch": "results",
   "execute.script": "result",
+  "agents.status": "runs",
   "web.spxml.getBackgroundTasksByName": "Task",
 };
 

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
@@ -13,7 +13,8 @@ import type { ConnectionConfig, OperationResult } from "../src/contracts.js";
 import { NAMES, errorInFrontendTerms } from "../src/frontend-names.js";
 import { parseLogEvents } from "../src/logs.js";
 import { ResultStore } from "../src/results.js";
-import { scratchRuntimeDir } from "./fake-server.js";
+import { scratchRuntimeDir, fakeRuntime } from "./fake-server.js";
+import { findXmlNode, parseXml } from "../src/protocol/xml.js";
 
 const BASE_CONFIG: ConnectionConfig = {
   name: "dev",
@@ -147,7 +148,7 @@ function harness(options: HarnessOptions = {}) {
 // 1. wtctl agent run и фильтрация лога по интервалу
 // ---------------------------------------------------------------------------
 
-test("NAMES переводит agents.run, agents.status и agents.cancel для MCP, CLI и SDK", () => {
+test("NAMES переводит agents.run, agents.status и agents.cancel в команды CLI, инструменты MCP и методы SDK", () => {
   assert.deepEqual(NAMES["agents.run"], [
     "hcm_api_execute (agents.run)",
     "wtctl agent run",
@@ -182,8 +183,16 @@ test("NAMES переводит agents.run, agents.status и agents.cancel для
     "Операция hcm_api_execute (agents.run) требует права execute.",
   );
   assert.equal(
+    errorInFrontendTerms(err, "mcp").error?.hint,
+    "Проверить hcm_api_read (agents.status) или остановить через hcm_api_write (agents.cancel).",
+  );
+  assert.equal(
     errorInFrontendTerms(err, "sdk").error?.message,
     "Операция client.runAgent требует права execute.",
+  );
+  assert.equal(
+    errorInFrontendTerms(err, "sdk").error?.hint,
+    "Проверить client.agentStatus или остановить через client.cancelAgent.",
   );
 });
 
@@ -1634,6 +1643,190 @@ test("agent run --logs читает поле date из logs.list (включая
     });
     assert.equal(await runCli(["agent", "run", "0x1"], crossMin.io, crossMin.dependencies), 0);
     assert.match(crossMin.state.stdout, /logs search xhttp 10:15.*logs search xhttp 10:16/);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("wtctl exec --json-result сохраняет типы JSON, проверяет права/ES6, дочитывает truncated и держит confirmed", async () => {
+  const payload = { count: 42, ratio: 1.5, active: true, inactive: false, nothing: null };
+  const runJsonExec = async (
+    argv: string[],
+    opts: { outputLimitBytes?: number; execute?: boolean; stdin?: string } = {},
+  ) => {
+    const { runtime, server } = fakeRuntime(
+      {
+        "web.rpc.call": (args) => {
+          const src = String(
+            findXmlNode(
+              parseXml(
+                String((args.args as [{ lexicalValue: { xml: string } }])[0].lexicalValue.xml),
+              ),
+              "script",
+            ) ?? "",
+          );
+          const field = /__wtctl_json_[a-f0-9]+/.exec(src)?.[0] ?? "__wtctl_json";
+          const json = src.includes("BIG")
+            ? JSON.stringify({ big: "a".repeat(3000), ok: true, count: 7 })
+            : src.includes("BAD")
+              ? "{broken"
+              : JSON.stringify(payload);
+          return {
+            Result: {
+              "@_VALUE-TYPE": "Object",
+              error: { "@_VALUE-TYPE": "integer", "#text": "0" },
+              total: { "@_VALUE-TYPE": "integer", "#text": src.includes("EARLY") ? "0" : "1" },
+              ticks: { "@_VALUE-TYPE": "integer", "#text": "2" },
+              columns: { "@_VALUE-TYPE": "Array" },
+              data: { "@_VALUE-TYPE": "Object" },
+              result: src.includes("EARLY")
+                ? { "@_VALUE-TYPE": "Array" }
+                : {
+                    "@_VALUE-TYPE": "Array",
+                    e: {
+                      "@_VALUE-TYPE": "Object",
+                      [field]: { "@_VALUE-TYPE": "string", "#text": json },
+                    },
+                  },
+            },
+          };
+        },
+      },
+      {
+        outputLimitBytes: opts.outputLimitBytes ?? 24 * 1024,
+        permissions: { write: false, execute: opts.execute ?? true },
+      },
+    );
+    const h = harness({ stdoutIsTTY: false });
+    const io: CliIo =
+      opts.stdin === undefined ? h.io : { ...h.io, readStdin: async () => opts.stdin! };
+    const code = await runCli(argv, io, {
+      ...h.dependencies,
+      loadConfiguration: () => runtime.config,
+      createRuntime: () => runtime,
+    });
+    return { code, stdout: h.state.stdout, stderr: h.state.stderr, calls: server.calls.length };
+  };
+
+  for (const [formatArgs, check] of [
+    [
+      ["--json"],
+      (out: string) =>
+        assert.deepEqual((JSON.parse(out) as OperationResult).data, {
+          result: payload,
+          executionId: (JSON.parse(out) as { data: { executionId: string } }).data.executionId,
+        }),
+    ],
+    [["--format", "raw"], (out: string) => assert.deepEqual(JSON.parse(out), payload)],
+    [
+      ["--format", "csv"],
+      (out: string) =>
+        assert.match(out, /^count,ratio,active,inactive,nothing\n42,1\.5,true,false,\n$/),
+    ],
+    [
+      ["--format", "table"],
+      (out: string) => assert.match(out, /count:\s+42.*active:\s+true.*nothing:\s+null/s),
+    ],
+  ] as const) {
+    const res = await runJsonExec(["exec", "--json-result", "--stdin", ...formatArgs], {
+      stdin: "RESULT = 1;",
+    });
+    assert.equal(res.code, 0, res.stderr);
+    check(res.stdout);
+  }
+
+  const es6 = await runJsonExec(["exec", "--json-result", "--stdin", "--json"], {
+    stdin: "var a = 1;\nconst b = 2;\nRESULT = a;",
+  });
+  assert.equal(es6.code, 1);
+  assert.equal(es6.calls, 0);
+  assert.equal(JSON.parse(es6.stdout).error.details.line, 2);
+
+  const noExec = await runJsonExec(
+    ["exec", "--json-result", "const x = 1; RESULT = x;", "--json"],
+    { execute: false },
+  );
+  assert.equal(JSON.parse(noExec.stdout).error.code, "EXECUTE_DISABLED");
+
+  const big = await runJsonExec(["exec", "--json-result", "RESULT = BIG;", "--json"], {
+    outputLimitBytes: 1024,
+  });
+  assert.equal(big.code, 0);
+  assert.equal(JSON.parse(big.stdout).data.result.big.length, 3000);
+
+  for (const src of ["RESULT = BAD;", "RESULT = EARLY;"]) {
+    const err = JSON.parse(
+      (await runJsonExec(["exec", "--json-result", src, "--json"])).stdout,
+    ).error;
+    assert.equal(err.code, "SCRIPT_RESPONSE");
+    assert.equal(err.mutationOutcome, "confirmed");
+  }
+});
+
+test("усечённый ответ agent status потоково экспортируется в csv, tsv и jsonl по ключу runs", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "wtctl-agent-export-"));
+  try {
+    const store = new ResultStore({ ...BASE_CONFIG, runtimeDir: dir, outputLimitBytes: 24 * 1024 });
+    const stored = await store.put({
+      runs: [
+        {
+          id: "0x1",
+          code: "sync_users",
+          name: "Синхронизация",
+          status: "finished",
+          threadId: "1001",
+          roleUID: "r1",
+          startedAt: "2026-11-22T10:00:00",
+          finishedAt: "2026-11-22T10:00:05",
+        },
+        {
+          id: "0x2",
+          code: "mail_queue",
+          name: "Рассылка",
+          status: "running",
+          threadId: "1002",
+          roleUID: "",
+          startedAt: "2026-11-22T10:01:00",
+        },
+      ],
+      total: 2,
+    });
+    for (const [format, pattern] of [
+      [
+        "csv",
+        /^id,code,name,status,threadId,roleUID,startedAt,finishedAt\n0x1,sync_users,Синхронизация,finished,1001,r1/,
+      ],
+      ["tsv", /^id\tcode\tname\tstatus\tthreadId\troleUID\tstartedAt\tfinishedAt\n0x1\tsync_users/],
+      ["jsonl", /"code":"sync_users".*\n.*"code":"mail_queue"/],
+    ] as const) {
+      const outPath = join(dir, `runs.${format}`);
+      const written = new Map<string, string>();
+      const h = harness({
+        stdoutIsTTY: false,
+        results: store,
+        reply: () =>
+          okResult(
+            "agents.status",
+            { preview: { runs: [] }, resultId: stored.resultId },
+            {
+              truncated: true,
+              resultId: stored.resultId,
+              resultBytes: stored.bytes,
+            },
+          ),
+      });
+      assert.equal(
+        await runCli(
+          ["agent", "status", "--format", format, "-o", outPath],
+          { ...h.io, writeFile: async (p, t) => void written.set(p, t) },
+          h.dependencies,
+        ),
+        0,
+        h.state.stderr,
+      );
+      const content = format === "jsonl" ? await readFile(outPath, "utf8") : written.get(outPath);
+      assert.match(content ?? "", pattern);
+    }
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

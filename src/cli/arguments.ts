@@ -651,16 +651,20 @@ export function rejectPasswordStdin(args: CliArguments, message: string, hint?: 
   if (args.options["password-stdin"]) throw new CliInputError(message, hint);
 }
 
-/** Относится ли --format к параметру самой подкоманды (result read / result export), а не к виду вывода CLI. */
-export function usesLocalFormat(args: CliArguments): boolean {
+/** Относится ли флаг к параметру самой подкоманды, перекрывающему глобальный флаг. */
+export function usesLocalOption(args: CliArguments, name: string): boolean {
   const [command, action] = args.positionals;
   if (!command || !action) return false;
   const spec = lookupCommand(command);
   const sub = spec ? lookupSubcommand(spec, action) : undefined;
   return (
-    sub?.options?.some((option) => option.name === "format" && option.overridesGlobal === true) ===
-    true
+    sub?.options?.some((option) => option.name === name && option.overridesGlobal === true) === true
   );
+}
+
+/** Относится ли --format к параметру самой подкоманды (result read / result export), а не к виду вывода CLI. */
+export function usesLocalFormat(args: CliArguments): boolean {
+  return usesLocalOption(args, "format");
 }
 
 /** То же по исходному argv до разбора — нужно, когда parseArguments уже выбросил ошибку. */

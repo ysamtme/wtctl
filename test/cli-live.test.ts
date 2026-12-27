@@ -223,23 +223,16 @@ function makeLogLines(count: number): string {
 // 1. Разрешение свежего файла лога по имени типа
 // ---------------------------------------------------------------------------
 
-test("logs read/search/tail/follow разрешают имя типа в самый свежий файл через logs.list", async () => {
+test("logs read/search/tail/follow передают имя типа напрямую в ядро и печатают выбранный файл в stderr", async () => {
   const h = liveHarness({
     stdoutIsTTY: true,
     stderrIsTTY: true,
     color: false,
     reply: (id, args) => {
-      if (id === "logs.list") {
-        assert.deepEqual(args, { type: "xhttp", limit: 1 });
-        return okResult("logs.list", {
-          files: [
-            { name: "xhttp_2026-11-22.log", type: "xhttp", date: "2026-11-22", sizeBytes: 1200 },
-          ],
-          total: 5,
-        });
-      }
+      assert.equal(id, "logs.read");
+      assert.equal(args.file, "xhttp");
       return okResult("logs.read", {
-        file: String(args.file),
+        file: "xhttp_2026-11-22.log",
         text: "10:00:00 [r1] строка\n",
         sizeBytes: 1200,
         tailOnly: false,
@@ -251,9 +244,9 @@ test("logs read/search/tail/follow разрешают имя типа в сам�
   assert.equal(await runCli(["logs", "read", "xhttp"], h.io, h.dependencies), 0);
   assert.deepEqual(
     h.state.calls.map((c) => c.id),
-    ["logs.list", "logs.read"],
+    ["logs.read"],
   );
-  assert.equal(h.state.calls[1]!.args.file, "xhttp_2026-11-22.log");
+  assert.equal(h.state.calls[0]!.args.file, "xhttp");
   assert.match(h.state.stderr, /Файл лога: xhttp_2026-11-22\.log/);
   assert.equal(h.state.stdout, "10:00:00 [r1] строка\n");
 
@@ -261,44 +254,38 @@ test("logs read/search/tail/follow разрешают имя типа в сам�
   const quietRun = liveHarness({
     stdoutIsTTY: true,
     color: false,
-    reply: (id, args) =>
-      id === "logs.list"
-        ? okResult("logs.list", {
-            files: [{ name: "agent_2026-11-22.log", type: "agent", sizeBytes: 50 }],
-            total: 1,
-          })
-        : okResult("logs.search", {
-            file: String(args.file),
-            events: [],
-            totalEvents: 0,
-            matches: 0,
-            fingerprint: "fp",
-            tailOnly: false,
-          }),
+    reply: (_id, args) => {
+      assert.equal(args.file, "agent");
+      return okResult("logs.search", {
+        file: "agent_2026-11-22.log",
+        events: [],
+        totalEvents: 0,
+        matches: 0,
+        fingerprint: "fp",
+        tailOnly: false,
+      });
+    },
   });
   assert.equal(
     await runCli(["logs", "search", "agent", "текст", "-q"], quietRun.io, quietRun.dependencies),
     0,
   );
   assert.equal(quietRun.state.stderr, "");
-  assert.equal(quietRun.state.calls[1]!.args.file, "agent_2026-11-22.log");
+  assert.equal(quietRun.state.calls[0]!.args.file, "agent");
 
   const jsonRun = liveHarness({
     stdoutIsTTY: false,
-    reply: (id, args) =>
-      id === "logs.list"
-        ? okResult("logs.list", {
-            files: [{ name: "xhttp_2026-11-22.log", type: "xhttp", sizeBytes: 50 }],
-            total: 1,
-          })
-        : okResult("logs.follow", {
-            file: String(args.file),
-            events: [],
-            cursor: "c1",
-            changed: false,
-            gapPossible: false,
-            windowTruncated: false,
-          }),
+    reply: (_id, args) => {
+      assert.equal(args.file, "xhttp");
+      return okResult("logs.follow", {
+        file: "xhttp_2026-11-22.log",
+        events: [],
+        cursor: "c1",
+        changed: false,
+        gapPossible: false,
+        windowTruncated: false,
+      });
+    },
   });
   assert.equal(await runCli(["logs", "follow", "xhttp"], jsonRun.io, jsonRun.dependencies), 0);
   assert.equal(jsonRun.state.stderr, "");
@@ -310,7 +297,11 @@ test("отсутствующий тип лога возвращает LOG_NOT_FO
     stdoutIsTTY: true,
     stderrIsTTY: true,
     color: false,
-    reply: () => okResult("logs.list", { files: [], total: 0 }),
+    reply: (id, args) => {
+      assert.equal(id, "logs.read");
+      assert.equal(args.file, "missingtype");
+      return errResult("logs.read", "LOG_NOT_FOUND", "Файлы лога типа «missingtype» не найдены.");
+    },
   });
   assert.equal(await runCli(["logs", "tail", "missingtype"], missing.io, missing.dependencies), 1);
   assert.equal(missing.state.calls.length, 1);
@@ -1787,7 +1778,7 @@ test("logs follow по имени типа переключается на но�
       }
       step++;
       if (step === 1) {
-        assert.equal(args.file, "xhttp_2026-11-21.log");
+        assert.equal(args.file, "xhttp");
         return okResult("logs.follow", {
           file: "xhttp_2026-11-21.log",
           events: [{ sequence: 1, time: "23:59:59", level: "normal", text: "вчера" }],
@@ -1798,7 +1789,8 @@ test("logs follow по имени типа переключается на но�
         });
       }
       if (step === 2) {
-        // Файл перестал меняться, на сервере появился новый дневной файл.
+        // Файл зафиксирован по ответу первого follow и перестал меняться: на сервере появился новый.
+        assert.equal(args.file, "xhttp_2026-11-21.log");
         currentLatest = "xhttp_2026-11-22.log";
         return okResult("logs.follow", {
           file: "xhttp_2026-11-21.log",
@@ -2029,7 +2021,6 @@ test("logs follow по типу при ротации на новый файл �
   const newFp = createHash("sha256").update(newText).digest("hex");
 
   const ac = new AbortController();
-  let listCalls = 0;
   let followCalls = 0;
   const h = liveHarness({
     stdoutIsTTY: false,
@@ -2037,12 +2028,6 @@ test("logs follow по типу при ротации на новый файл �
     signal: ac.signal,
     reply: (id, args) => {
       if (id === "logs.list") {
-        listCalls++;
-        if (listCalls === 1) {
-          return okResult("logs.list", {
-            files: [{ name: "xhttp_2026_11_21.log", type: "xhttp" }],
-          });
-        }
         return okResult("logs.list", { files: [{ name: "xhttp_2026_11_22.log", type: "xhttp" }] });
       }
       if (id === "logs.follow") {
@@ -2233,7 +2218,7 @@ test("logs tail -f при перезаписи файла с сохранени�
 
 test("logs follow при SIGTERM во время зависшего logs.list после LOG_NOT_FOUND выходит с кодом 0 и без ошибки", async () => {
   const forcedCodes: number[] = [];
-  let listCalls = 0;
+  let followCalls = 0;
   let harnessRef!: ReturnType<typeof liveHarness>;
   harnessRef = liveHarness({
     stdoutIsTTY: true,
@@ -2243,17 +2228,22 @@ test("logs follow при SIGTERM во время зависшего logs.list п
     },
     reply: (id) => {
       if (id === "logs.list") {
-        listCalls++;
-        if (listCalls === 1) {
-          return okResult("logs.list", {
-            files: [{ name: "xhttp_2026-11-21.log", type: "xhttp", sizeBytes: 100 }],
-          });
-        }
         return new Promise<OperationResult>(() => {
           queueMicrotask(() => harnessRef.triggerInterrupt());
         });
       }
       if (id === "logs.follow") {
+        followCalls++;
+        if (followCalls === 1) {
+          return okResult("logs.follow", {
+            file: "xhttp_2026-11-21.log",
+            events: [{ sequence: 1, time: "12:00:00", level: "normal", text: "старт" }],
+            cursor: "c1",
+            changed: true,
+            gapPossible: false,
+            windowTruncated: false,
+          });
+        }
         return errResult("logs.follow", "LOG_NOT_FOUND", "Файл удалён.");
       }
       throw new Error(`unexpected ${id}`);

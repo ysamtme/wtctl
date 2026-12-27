@@ -167,7 +167,7 @@ async function fixture() {
             ),
           );
           assert.ok(body.includes("<use_cache>0</use_cache>"));
-          assert.ok(body.includes("<script>" + escapeXml(script) + "</script>"));
+          assert.ok(body.includes(`<script>${escapeXml(`var PARAMS = {}; ${script}`)}</script>`));
           assert.doesNotMatch(body, /<arg-0 VALUE-TYPE=|<arg-1/);
           const executionId = findXmlNode(parseXml(body), "code");
           assert.equal(typeof executionId, "string");
@@ -1083,6 +1083,81 @@ test(
       assert.equal(data.results[1]?.error?.code, "CONFLICT");
       assert.equal(f.methods.includes("Eval"), false);
       assert.match(f.source()!, /<name>Initial<\/name>/);
+    } finally {
+      await f.close();
+    }
+  },
+);
+
+test(
+  "sdk path, version --json и глобальные флаги --output-limit-bytes / --timeout-ms работают в дочернем процессе CLI",
+  { timeout: 30000 },
+  async () => {
+    const distBin = fileURLToPath(new URL("../dist/cli/bin.js", import.meta.url));
+    const expectedSdk = fileURLToPath(new URL("../dist/index.js", import.meta.url));
+    const runBin = (entry: string[], args: string[]) =>
+      new Promise<{ code: number | null; stdout: string; stderr: string }>((done, reject) => {
+        const child = spawn(process.execPath, [...entry, ...args], {
+          cwd,
+          env: safeEnvironment(),
+          stdio: ["ignore", "pipe", "pipe"],
+        });
+        let stdout = "";
+        let stderr = "";
+        child.stdout.on("data", (c: Buffer) => (stdout += c.toString("utf8")));
+        child.stderr.on("data", (c: Buffer) => (stderr += c.toString("utf8")));
+        child.on("error", reject);
+        child.on("close", (code) => done({ code, stdout, stderr }));
+      });
+
+    for (const entry of [[distBin], ["--import", "tsx", bin]]) {
+      const raw = await runBin(entry, ["sdk", "path", "--format", "raw"]);
+      assert.equal(raw.code, 0, raw.stderr);
+      assert.equal(resolve(raw.stdout.trim()), resolve(expectedSdk));
+      const sdkData = (
+        JSON.parse((await runBin(entry, ["sdk", "path", "--json"])).stdout) as OperationResult
+      ).data as { path: string; url: string };
+      const imported = (await import(sdkData.url)) as Record<string, unknown>;
+      assert.equal(typeof imported.HcmClient, "function");
+      assert.deepEqual(
+        (
+          JSON.parse((await runBin(entry, ["version", "--json"])).stdout) as {
+            data: { sdk: unknown };
+          }
+        ).data.sdk,
+        { path: sdkData.path, url: sdkData.url },
+      );
+    }
+
+    const f = await fixture();
+    try {
+      assert.equal(
+        (
+          await f.cli(["--connection", "compact", "rpc", "tools", "synthetic_large"], "", {
+            WTCTL_OUTPUT_LIMIT_BYTES: "1024",
+          })
+        ).code,
+        3,
+      );
+      const raised = await f.cli(
+        [
+          "--connection",
+          "compact",
+          "--output-limit-bytes",
+          "65536",
+          "--timeout-ms",
+          "5000",
+          "rpc",
+          "tools",
+          "synthetic_large",
+        ],
+        "",
+        { WTCTL_OUTPUT_LIMIT_BYTES: "1024" },
+      );
+      assert.equal(raised.code, 0, raised.stderr);
+      assert.equal((raised.result?.data as { value: string }).value, "fixture-".repeat(250));
+      assert.equal((await f.cli(["--output-limit-bytes", "100", "status"])).code, 2);
+      assert.equal((await f.cli(["--timeout-ms", "0", "status"])).code, 2);
     } finally {
       await f.close();
     }

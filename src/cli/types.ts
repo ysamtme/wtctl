@@ -78,6 +78,8 @@ export interface CliDependencies {
     connection?: string;
     password?: string;
     defaultOutputLimitBytes?: number;
+    outputLimitBytes?: number;
+    timeoutMs?: number;
   }): ConnectionConfig | Promise<ConnectionConfig>;
   createRuntime(config: ConnectionConfig): RuntimePort;
   runMcp(

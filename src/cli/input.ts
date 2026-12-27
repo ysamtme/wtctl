@@ -218,14 +218,29 @@ export function parsePatchFlags(entries: readonly OrderedOption[]): PatchFlagOp[
   });
 }
 
+/** Разбирает повторяемый флаг --set-file ПУТЬ=ФАЙЛ для object patch. */
+export function parseSetFileFlags(entries: readonly string[]): Record<string, string> {
+  const result: Record<string, string> = {};
+  for (const entry of entries) {
+    const parsed = parseKeyValue(entry, "set-file", "ПУТЬ=ФАЙЛ", "string", true);
+    const filePath = String(parsed.value);
+    if (!filePath.trim()) throw new CliInputError("Для --set-file нужен путь к файлу после «=».");
+    if (Object.hasOwn(result, parsed.key))
+      throw new CliInputError(`Путь «${parsed.key}» задан в --set-file больше одного раза.`);
+    setOwnProperty(result, parsed.key, filePath);
+  }
+  return result;
+}
+
 function isWholePatchInput(
   input: Record<string, unknown>,
-): input is { patch?: unknown; remove?: string[] } {
+): input is { patch?: unknown; patchFiles?: Record<string, unknown>; remove?: string[] } {
   const keys = Object.keys(input);
   return (
     keys.length > 0 &&
-    keys.every((key) => key === "patch" || key === "remove") &&
+    keys.every((key) => key === "patch" || key === "patchFiles" || key === "remove") &&
     (!("patch" in input) || (input.patch !== null && typeof input.patch === "object")) &&
+    (!("patchFiles" in input) || isPlainObject(input.patchFiles)) &&
     (!("remove" in input) || Array.isArray(input.remove))
   );
 }
@@ -234,7 +249,7 @@ function objectToSetOps(record: Record<string, unknown>): PatchFlagOp[] {
   return Object.entries(record).map(([path, value]) => ({ op: "set", path, value }));
 }
 
-/** Собирает аргументы patch/remove для objects.patch, сохраняя порядок ввода из файла и всех флагов. */
+/** Собирает аргументы patch/patchFiles/remove для objects.patch, сохраняя порядок ввода из файла и всех флагов. */
 export function mergePatchInput(
   base: unknown,
   flagOps: readonly PatchFlagOp[],
@@ -285,10 +300,16 @@ export function mergePatchInput(
 
   // Базовая правка всегда превращается в список операций, чтобы правки флагов применялись строго после неё.
   let baseOps: unknown[];
+  let patchFiles: Record<string, unknown> | undefined;
   if (Array.isArray(base)) {
     baseOps = base;
   } else if (isWholePatchInput(base as Record<string, unknown>)) {
-    const record = base as { patch?: unknown; remove?: unknown[] };
+    const record = base as {
+      patch?: unknown;
+      patchFiles?: Record<string, unknown>;
+      remove?: unknown[];
+    };
+    patchFiles = record.patchFiles;
     const setOps = Array.isArray(record.patch)
       ? record.patch
       : record.patch !== undefined
@@ -301,7 +322,10 @@ export function mergePatchInput(
   } else {
     baseOps = objectToSetOps(base as Record<string, unknown>);
   }
-  return { patch: [...baseOps, ...flagOps] };
+  return {
+    patch: [...baseOps, ...flagOps],
+    ...(patchFiles === undefined ? {} : { patchFiles }),
+  };
 }
 
 /** Собирает объект data для objects.create из необязательного JSON-объекта и путей через точку. */

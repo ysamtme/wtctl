@@ -395,6 +395,16 @@ function flattenManyObjects(items: readonly unknown[]): ExtractedTable {
   return { headers, rows };
 }
 
+const DELETE_BATCH_HEADERS = ["id", "status", "verification", "catalog", "error"] as const;
+
+function deleteBatchRow(item: unknown): readonly unknown[] {
+  const r = isRecord(item) ? item : {};
+  const err = isRecord(r.error)
+    ? `${String(r.error.code ?? "")}: ${String(r.error.message ?? "")}`
+    : "";
+  return [r.id ?? "", err ? "failed" : "deleted", r.verification ?? "", r.catalog ?? "", err];
+}
+
 /** Извлекает табличное представление ответа для csv / tsv; undefined для нетабличной операции. */
 export function extractTable(
   operationId: string,
@@ -556,6 +566,26 @@ export function extractTable(
   if (operationId === "objects.get" && isRecord(data) && Array.isArray(data.items)) {
     return flattenManyObjects(data.items);
   }
+  if (operationId === "objects.delete" && isRecord(data) && Array.isArray(data.items)) {
+    return { headers: DELETE_BATCH_HEADERS, rows: data.items.map(deleteBatchRow) };
+  }
+  if (
+    operationId === "execute.script" &&
+    isRecord(data) &&
+    "result" in data &&
+    !Array.isArray(data.result)
+  ) {
+    if (isRecord(data.result)) {
+      const keys = Object.keys(data.result);
+      return keys.length
+        ? {
+            headers: keys,
+            rows: [keys.map((key) => (data.result as Record<string, unknown>)[key])],
+          }
+        : { headers: [], rows: [] };
+    }
+    return { headers: ["value"], rows: [[data.result]] };
+  }
   if (operationId === "execute.script" && isRecord(data) && Array.isArray(data.result)) {
     if (data.result.length === 0) return { headers: [], rows: [] };
     const keys = collectObjectKeys(data.result);
@@ -695,6 +725,8 @@ export function tabularStreamSpec(
       return { kind: "dynamic" };
     case "objects.get":
       return { kind: "dynamic", objectDataMode: true };
+    case "objects.delete":
+      return { kind: "fixed", headers: DELETE_BATCH_HEADERS, mapRow: deleteBatchRow };
     case "schema.types":
       return {
         kind: "fixed",
@@ -867,6 +899,7 @@ export function extractListItems(
           ? data.operations
           : undefined;
     case "objects.get":
+    case "objects.delete":
     case "results.read":
       return Array.isArray(data.items) ? data.items : undefined;
     case "execute.script":
@@ -1000,10 +1033,19 @@ export function renderRaw(
   if (op === "cli.version" && isRecord(data) && typeof data.version === "string") {
     return { kind: "text", text: `${data.version}\n` };
   }
+  if (op === "cli.sdk.path" && isRecord(data) && typeof data.path === "string") {
+    return { kind: "text", text: `${data.path}\n` };
+  }
   if (op === "objects.create" && isRecord(data) && typeof data.id === "string") {
     return { kind: "text", text: `${data.id}\n` };
   }
   if (op === "objects.delete" && isRecord(data)) {
+    if (Array.isArray(data.items)) {
+      return rawLines(
+        data.items.filter((item) => isRecord(item) && !isRecord(item.error)),
+        (r) => String(r.id ?? ""),
+      );
+    }
     return { kind: "text", text: `${typeof data.id === "string" ? data.id : "deleted"}\n` };
   }
   if (op === "objects.patch" && isRecord(data)) {
@@ -1059,6 +1101,19 @@ export function renderRaw(
   if (op === "api.list" && isRecord(data)) {
     if (Array.isArray(data.topics)) return rawLines(data.topics, (r) => String(r.topic ?? ""));
     if (Array.isArray(data.operations)) return rawLines(data.operations, (r) => String(r.id ?? ""));
+  }
+  if (
+    op === "execute.script" &&
+    isRecord(data) &&
+    "result" in data &&
+    !Array.isArray(data.result)
+  ) {
+    if (typeof data.result === "string") return { kind: "text", text: data.result };
+    const text =
+      data.result === null || typeof data.result === "number" || typeof data.result === "boolean"
+        ? String(data.result)
+        : compactJson(data.result);
+    return { kind: "text", text: `${text}\n` };
   }
   if (op === "execute.script" && isRecord(data) && Array.isArray(data.result)) {
     const table = extractTable(op, data);
@@ -1427,6 +1482,13 @@ export function renderHuman(
     };
   }
 
+  if (op === "cli.sdk.path" && isRecord(data)) {
+    const entries: [string, string][] = [["Путь", String(data.path ?? "")]];
+    if (typeof data.url === "string") entries.push(["URL", data.url]);
+    if (typeof data.version === "string") entries.push(["Версия", data.version]);
+    return { text: `${renderCard(entries, styler)}\n` };
+  }
+
   if (op === "runtime.query" && isRecord(data) && Array.isArray(data.items)) {
     const parts: string[] = [];
     const table = extractTable(op, data, options.requestedFields);
@@ -1604,6 +1666,23 @@ export function renderHuman(
     return { text: renderObjectSingle(data, styler) };
   }
 
+  if (op === "objects.create" && isRecord(data) && data.preview === true) {
+    const entries: [string, string][] = [["Тип", String(data.type ?? "")]];
+    if (typeof data.formUrl === "string") entries.push(["Форма", data.formUrl]);
+    if (typeof data.dbName === "string") entries.push(["База", data.dbName]);
+    const parts = [
+      styler.bold(styler.yellow("Предпросмотр создания (без записи):")),
+      renderCard(entries, styler),
+    ];
+    if (Array.isArray(data.serverFilled) && data.serverFilled.length > 0)
+      parts.push(
+        "",
+        styler.yellow(
+          `Предупреждение: сервер заполняет эти поля сам при сохранении: ${data.serverFilled.join(", ")}.`,
+        ),
+      );
+    return { text: `${parts.join("\n")}\n` };
+  }
   if (op === "objects.create" && isRecord(data)) {
     const entries: [string, string][] = [
       ["ID", styler.bold(String(data.id ?? ""))],
@@ -1623,6 +1702,40 @@ export function renderHuman(
     return { text: renderObjectPatch(data, styler) };
   }
 
+  if (op === "objects.delete" && isRecord(data) && Array.isArray(data.items)) {
+    const parts: string[] = [];
+    if (data.items.length > 0) {
+      const rows = data.items.map((item) => {
+        const r = isRecord(item) ? item : {};
+        const err = isRecord(r.error) ? r.error : undefined;
+        if (err)
+          return [
+            String(r.id ?? ""),
+            styler.red("✗ ошибка"),
+            `[${String(err.code ?? "ERROR")}] ${String(err.message ?? "")}`,
+          ];
+        const v =
+          r.verification === "catalog" && typeof r.catalog === "string"
+            ? `каталог ${r.catalog}`
+            : r.verification === "server"
+              ? "ответ сервера"
+              : "";
+        return [String(r.id ?? ""), styler.green("✓ удалён"), v];
+      });
+      parts.push(
+        renderTable(
+          [{ header: "ID" }, { header: "Состояние" }, { header: "Детали" }],
+          rows,
+          tableOpts,
+        ),
+      );
+    }
+    const failed = Number(data.failed ?? 0);
+    const footer = `Удалено ${Number(data.deleted ?? 0)} из ${Number(data.total ?? data.items.length)}${failed ? `, с ошибкой: ${failed}` : ""}`;
+    parts.push(failed ? styler.yellow(footer) : styler.green(footer));
+    if (typeof data.hint === "string" && data.hint) parts.push(styler.dim(data.hint));
+    return { text: `${parts.join("\n")}\n` };
+  }
   if (op === "objects.delete" && isRecord(data)) {
     const verification =
       data.verification === "catalog" && typeof data.catalog === "string"
@@ -2455,6 +2568,17 @@ export function renderHuman(
     return { text: `${parts.join("\n")}\n` };
   }
 
+  if (
+    op === "execute.script" &&
+    isRecord(data) &&
+    "result" in data &&
+    !Array.isArray(data.result)
+  ) {
+    const parts = [renderStructured(data.result, styler)];
+    if (typeof data.executionId === "string" && data.executionId)
+      parts.push(styler.dim(data.executionId));
+    return { text: `${parts.join("\n")}\n` };
+  }
   if (op === "execute.script" && isRecord(data) && Array.isArray(data.result)) {
     const parts: string[] = [];
     const table = extractTable(op, data);
@@ -2467,6 +2591,9 @@ export function renderHuman(
     }
     if (isRecord(data.data) && Object.keys(data.data).length > 0) {
       parts.push("", styler.dim("Дополнительно:"), renderStructured(data.data, styler, 2));
+    }
+    if (Array.isArray(data.notes) && data.notes.length > 0) {
+      for (const note of data.notes) parts.push(styler.dim(String(note)));
     }
     const execId = typeof data.executionId === "string" ? ` · ${data.executionId}` : "";
     parts.push(styler.dim(`Строк: ${data.result.length}${execId}`));
@@ -2530,6 +2657,14 @@ export function formatHumanError(result: OperationResult, styler: Styler): strin
       )
       .filter(Boolean);
     if (refs.length) lines.push(styler.dim(`Ссылки для проверки: ${refs.join(", ")}`));
+  }
+
+  if (Array.isArray(err.details?.deletedIds) && err.details.deletedIds.length > 0) {
+    const ids = err.details.deletedIds.map(String);
+    lines.push(styler.yellow(`Удалено до сбоя (${ids.length}): ${ids.join(", ")}`));
+    if (typeof err.details.failedId === "string") {
+      lines.push(styler.dim(`Сбой на объекте: ${err.details.failedId}`));
+    }
   }
 
   if (isRecord(result.data) && result.data.receiptOnly === true) {

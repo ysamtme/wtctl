@@ -4,6 +4,7 @@ import { errorInFrontendTerms } from "../frontend-names.js";
 import { logEntry, type LogEntry } from "../log-output.js";
 import {
   buildLogFollowCursor,
+  isLogTypeName,
   maxLogTailBytes,
   parseLogEvents,
   sliceEventsAfterCursorToken,
@@ -66,10 +67,7 @@ export type LogExecutionPlan =
       readonly resolveType: boolean;
     };
 
-/** Имя типа лога без пути и расширения (например xhttp, agent): не содержит ., /, \ и :. */
-export function isLogTypeName(value: string): boolean {
-  return value.length > 0 && !/[./\\:]/.test(value);
-}
+export { isLogTypeName };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -328,47 +326,30 @@ export function planLogExecution(
   return { kind: "single", resolveType };
 }
 
-/**
- * Находит самый свежий файл лога по имени типа через logs.list({ type, limit: 1 }).
- * В читаемом выводе без --quiet печатает выбранное имя файла в stderr.
- */
-export async function resolveLogFile(
-  file: string,
-  runtime: RuntimePort,
+/** В читаемом выводе без --quiet печатает в stderr имя файла, выбранного ядром по типу лога. */
+export async function reportResolvedLogFile(
+  fileOrResult: string | OperationResult,
   io: CliIo,
   outputMode: OutputMode,
   quiet: boolean,
   progress?: ProgressIndicator,
-): Promise<
-  | { readonly ok: true; readonly file: string }
-  | { readonly ok: false; readonly result: OperationResult }
-> {
-  if (!isLogTypeName(file)) return { ok: true, file };
-
-  const listed = await runtime.call("logs.list", { type: file, limit: 1 });
-  if (!listed.ok) return { ok: false, result: listed };
-
-  const files = isRecord(listed.data) && Array.isArray(listed.data.files) ? listed.data.files : [];
-  const latest = files.length > 0 && isRecord(files[0]) ? files[0].name : undefined;
-  if (typeof latest !== "string" || !latest) {
-    throw new HcmError(
-      "LOG_NOT_FOUND",
-      `Файлы лога типа "${file}" не найдены.`,
-      "Список доступных типов и файлов показывает wtctl logs list.",
-    );
+): Promise<void> {
+  if (quiet || (outputMode.format !== "human" && outputMode.format !== "table")) return;
+  let file: string | undefined;
+  if (typeof fileOrResult === "string") {
+    file = fileOrResult;
+  } else if (fileOrResult.ok && isRecord(fileOrResult.data)) {
+    file =
+      typeof fileOrResult.data.file === "string"
+        ? fileOrResult.data.file
+        : isRecord(fileOrResult.data.preview) && typeof fileOrResult.data.preview.file === "string"
+          ? fileOrResult.data.preview.file
+          : undefined;
   }
-
-  if (!quiet && (outputMode.format === "human" || outputMode.format === "table")) {
-    await progress?.clear();
-    const styler = createStyler(resolveColor(io, "stderr"));
-    try {
-      await io.writeError(`${styler.dim(`Файл лога: ${latest}`)}\n`);
-    } catch {
-      /* Ошибка пометки в stderr не прерывает чтение лога. */
-    }
-  }
-
-  return { ok: true, file: latest };
+  if (!file) return;
+  await progress?.clear();
+  const styler = createStyler(resolveColor(io, "stderr"));
+  await safeWriteStderr(io, `${styler.dim(`Файл лога: ${file}`)}\n`);
 }
 
 function initialTailWindowBytes(
@@ -457,7 +438,10 @@ async function readTailEvents(
     if (nextWindow <= currentWindow) break;
     currentWindow = nextWindow;
 
-    const expanded = await runtime.call("logs.read", { file, tailBytes: currentWindow });
+    const expanded = await runtime.call("logs.read", {
+      file: parsed.resolvedFile,
+      tailBytes: currentWindow,
+    });
     if (!expanded.ok) return { ok: false, result: expanded };
     res = expanded;
     parsed = await extractReadPayload(runtime, expanded, file);
@@ -498,20 +482,18 @@ export async function runLogTail(
   | { readonly handled: true; readonly exitCode: number }
 > {
   const quiet = parsed.options.quiet === true;
-  const resolved = plan.resolveType
-    ? await resolveLogFile(plan.file, runtime, io, outputMode, quiet, progress)
-    : ({ ok: true, file: plan.file } as const);
-  if (!resolved.ok) return { handled: false, result: resolved.result };
-
   const read = await readTailEvents(
     runtime,
-    resolved.file,
+    plan.file,
     plan.lines,
     plan.tailBytes,
     outputLimitBytes,
     maxResponseBytes,
   );
   if (!read.ok) return { handled: false, result: read.result };
+  if (plan.resolveType && read.file) {
+    await reportResolvedLogFile(read.file, io, outputMode, quiet, progress);
+  }
 
   const trimmed = read.allEvents.length > read.sliced.length;
   const slicedRawText = read.sliced.length
@@ -716,12 +698,16 @@ export async function runLogStream(
     if (controller.signal.aborted) return 0;
 
     let file = plan.file;
-    if (plan.resolveType) {
-      const raced = await raceRequest(resolveLogFile(plan.file, runtime, io, outputMode, quiet));
-      if (raced.aborted) return 0;
-      if (!raced.value.ok) return await reportError(raced.value.result);
-      file = raced.value.file;
-    }
+    let announcedFile = !plan.resolveType;
+    const noteResolvedFile = async (resolvedName: string): Promise<void> => {
+      if (announcedFile || !resolvedName) return;
+      file = resolvedName;
+      announcedFile = true;
+      if (!quiet && (plan.streamFormat === "human" || io.stderrIsTTY === true)) {
+        const styler = createStyler(resolveColor(io, "stderr"));
+        await safeWriteStderr(io, `${styler.dim(`Файл лога: ${resolvedName}`)}\n`);
+      }
+    };
 
     let cursor = plan.cursor;
     let pendingTailKeys: string[] | undefined;
@@ -741,6 +727,7 @@ export async function runLogStream(
       const latest = files.length > 0 && isRecord(files[0]) ? files[0].name : undefined;
       if (typeof latest !== "string" || !latest || latest === file) return false;
       file = latest;
+      announcedFile = true;
       cursor = undefined;
       pendingTailKeys = undefined;
       idlePolls = 0;
@@ -815,6 +802,7 @@ export async function runLogStream(
         reportedUnavailable = await reportBusy(io, plan, quiet, reportedUnavailable);
         waitBeforeFirstPoll = true;
       } else {
+        await noteResolvedFile(tailRes.file);
         const chunk = formatStreamEvents(tailRes.entries, plan.streamFormat, io);
         if (chunk) await io.writeOut(chunk);
         const readCursor = buildLogFollowCursor(
@@ -862,7 +850,7 @@ export async function runLogStream(
           reportedUnavailable = await reportBusy(io, plan, quiet, reportedUnavailable);
           continue;
         }
-        if (code === "LOG_NOT_FOUND") {
+        if (code === "LOG_NOT_FOUND" && announcedFile) {
           const switched = await trySwitchToLatestFile();
           if (controller.signal.aborted) return 0;
           if (switched) {
@@ -888,6 +876,9 @@ export async function runLogStream(
             "Ответ logs.follow не содержит курсора для продолжения слежения.",
           ),
         );
+      }
+      if (typeof data.file === "string" && data.file) {
+        await noteResolvedFile(data.file);
       }
       let nextCursor = data.cursor;
       let events: readonly unknown[] = Array.isArray(data.events) ? data.events : [];

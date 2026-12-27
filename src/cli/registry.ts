@@ -92,6 +92,18 @@ export const GLOBAL_OPTIONS: readonly OptionSpec[] = [
   { name: "quiet", short: "q", type: "boolean", description: "Без лишних сообщений в stderr." },
   { name: "yes", short: "y", type: "boolean", description: "Подтверждать действия без вопроса." },
   {
+    name: "output-limit-bytes",
+    type: "string",
+    valueLabel: "N",
+    description: "Предел ответа в байтах (1024–33554432).",
+  },
+  {
+    name: "timeout-ms",
+    type: "string",
+    valueLabel: "N",
+    description: "Таймаут запроса к серверу в мс (1–600000).",
+  },
+  {
     name: "password-stdin",
     type: "boolean",
     description: "Прочитать пароль подключения из stdin.",
@@ -284,6 +296,7 @@ export const CLI_COMMANDS: readonly CommandSpec[] = [
           {
             name: "timeout-ms",
             type: "string",
+            overridesGlobal: true,
             valueLabel: "N",
             description: "Ожидание ответа в миллисекундах: от 250 до 10000, по умолчанию 5000.",
           },
@@ -313,7 +326,8 @@ export const CLI_COMMANDS: readonly CommandSpec[] = [
     group: "data",
     summary: "Поля типа объекта.",
     usage: [
-      "wtctl schema (ТИП [ТЕКСТ | --search ТЕКСТ] | --url АДРЕС [--search ТЕКСТ]) [--path ПУТЬ] [--deep] [--origin own,inherited,custom,catalog] [--kind ID] [--include methods] [--language ЯЗЫК] [--limit N] [--cursor N]",
+      "wtctl schema [ТИП] [--url АДРЕС] [--search ТЕКСТ] [--path ПУТЬ] [--deep] [--origin own,inherited,custom,catalog] [--kind ID] [--include methods] [--language ЯЗЫК] [--limit N] [--cursor N]",
+      "wtctl schema ТИП ТЕКСТ [--limit N] [--cursor N]",
     ],
     options: [
       { name: "url", type: "string", valueLabel: "АДРЕС", description: "Адрес формы XMD." },
@@ -338,6 +352,7 @@ export const CLI_COMMANDS: readonly CommandSpec[] = [
       cursorOption(),
     ],
     notes: [
+      "Нужен ТИП, --url или оба вместе (при --url поиск задаётся через --search).",
       "Без --search показывает верхний уровень, с ним ищет на любой глубине.",
       "query:true — поле есть в каталоге и годится для query; computed:true — вычисляемое.",
       "cutBySize — страница короче запрошенной.",
@@ -437,8 +452,9 @@ export const CLI_COMMANDS: readonly CommandSpec[] = [
           {
             name: "ids",
             type: "string",
+            repeatable: true,
             valueLabel: "ID,ID,…",
-            description: "Несколько ID через запятую, до 100.",
+            description: "Несколько ID через запятую или повтор флага, до 100.",
           },
           {
             name: "fields",
@@ -457,8 +473,8 @@ export const CLI_COMMANDS: readonly CommandSpec[] = [
         name: "create",
         summary: "Создать новый объект.",
         usage: [
-          "wtctl object create ТИП -s путь=значение [--set-json путь=JSON]",
-          String.raw`wtctl object create ТИП (--input-file object.json | --stdin | --args '{\"name\":\"…\"}')`,
+          "wtctl object create ТИП -s путь=значение [--set-json путь=JSON] [--preview]",
+          String.raw`wtctl object create ТИП (-i object.json | --stdin | --args '{\"name\":\"…\"}') [--preview]`,
         ],
         options: [
           ...SET_OPTIONS,
@@ -467,6 +483,11 @@ export const CLI_COMMANDS: readonly CommandSpec[] = [
             "Прочитать JSON объекта из stdin.",
             "JSON объекта строкой аргумента.",
           ),
+          {
+            name: "preview",
+            type: "boolean",
+            description: "Проверить поля, форму и базу без выделения ID и создания.",
+          },
           {
             name: "form-url",
             type: "string",
@@ -482,19 +503,27 @@ export const CLI_COMMANDS: readonly CommandSpec[] = [
         ],
         notes: [
           "Поля задаются через -s/--set, --set-json (вложенные пути через точку), --input-file, --stdin или --args.",
-          "Ответ — id нового объекта и mutationOutcome.",
+          "--preview проверяет поля, форму и базу без создания объекта и работает при правах только на чтение.",
+          "Ответ — id нового объекта и mutationOutcome (или сводка предпросмотра при --preview).",
         ],
       },
       {
         name: "patch",
         summary: "Изменить поля существующего объекта.",
         usage: [
-          "wtctl object patch [ТИП] ID -s путь=значение [--set-json путь=JSON] [--remove путь] [--preview]",
-          "wtctl object patch [ТИП] ID --input-file patch.json [--preview] [--resave] [--expected-fingerprint ОТПЕЧАТОК]",
+          "wtctl object patch [ТИП] ID -s путь=значение [--set-file путь=файл] [--remove путь] [--preview]",
+          "wtctl object patch [ТИП] ID -i patch.json [--preview] [--resave] [--expected-fingerprint ОТПЕЧАТОК]",
         ],
         options: [
           ...OBJECT_TARGET_OPTIONS,
           ...SET_OPTIONS,
+          {
+            name: "set-file",
+            type: "string",
+            repeatable: true,
+            valueLabel: "ПУТЬ=ФАЙЛ",
+            description: "Задать строковое поле из локального файла UTF-8; флаг повторяемый.",
+          },
           {
             name: "remove",
             type: "string",
@@ -521,9 +550,9 @@ export const CLI_COMMANDS: readonly CommandSpec[] = [
           },
         ],
         notes: [
-          "patch.json — {путь: значение}, [{op:'set'|'remove', path, value}] или {patch:{…}, remove:[пути]}.",
+          "patch.json — {путь: значение}, [{op:'set'|'remove', path, value}] или {patch:{…}, patchFiles:{…}, remove:[пути]}.",
           "Путь: name; a.b; items[0]; custom_elems.custom_elem[name=код].value.",
-          "Флаги -s/--set, --set-json и --remove сочетаются с --input-file, --preview и --resave.",
+          "Флаги -s/--set, --set-json, --set-file и --remove сочетаются с --input-file, --preview и --resave.",
           "Объект можно задать и флагами: (--id ID | --url АДРЕС) [--type ТИП] вместо [ТИП] ID.",
           "Правка, которая ничего не меняет, не записывается (noop:true). Ответ — changes и mutationOutcome.",
         ],
@@ -566,10 +595,20 @@ export const CLI_COMMANDS: readonly CommandSpec[] = [
       },
       {
         name: "delete",
-        summary: "Удалить объект безвозвратно.",
-        usage: ["wtctl object delete [ТИП] ID [--permanent] [--catalog КАТАЛОГ]"],
+        summary: "Удалить один или несколько объектов безвозвратно.",
+        usage: [
+          "wtctl object delete [ТИП] ID [ID …] [--permanent] [--catalog КАТАЛОГ]",
+          "wtctl object delete --ids ID,ID,… [--type ТИП] [--permanent]",
+        ],
         options: [
           ...OBJECT_TARGET_OPTIONS,
+          {
+            name: "ids",
+            type: "string",
+            repeatable: true,
+            valueLabel: "ID,ID,…",
+            description: "Несколько ID через запятую (до 100); флаг повторяемый.",
+          },
           {
             name: "permanent",
             type: "boolean",
@@ -583,17 +622,17 @@ export const CLI_COMMANDS: readonly CommandSpec[] = [
           },
         ],
         notes: [
-          "Объект можно задать и флагами: (--id ID | --url АДРЕС) [--type ТИП] вместо [ТИП] ID.",
+          "Объект можно задать и флагами: (--id ID | --url АДРЕС) [--type ТИП] вместо [ТИП] ID; несколько объектов — позиционно или через --ids (до 100).",
           "Вопрос [y/N] появляется, только когда stdin, stdout и stderr подключены к терминалу; иначе обязателен --permanent, даже при --yes.",
-          "Ответ — mutationOutcome и verification.",
+          "Ответ — mutationOutcome и verification (для списка — items, total, deleted, failed).",
         ],
       },
     ],
     notes: [
-      "ТИП перед ID не обязателен: с ним команда проверяет, что объект этого типа.",
-      "Путь (для patch): name; a.b; items[0]; custom_elems.custom_elem[name=код].value.",
-      "Ввод: -s/--set, --set-json, --input-file, --stdin, --args (для patch также --remove, --preview, --resave).",
-      "get, patch, edit и delete принимают (--id ID | --url АДРЕС) [--type ТИП] вместо [ТИП] ID.",
+      "ТИП перед ID необязателен: с ним проверяется тип объекта.",
+      "Путь (patch): name; a.b; items[0]; custom_elems.custom_elem[name=код].value.",
+      "Ввод: -s/--set, --set-json, --input-file, --stdin, --args, --preview (patch: --set-file, --remove, --resave).",
+      "get, patch, edit и delete принимают --id/--url [--type]; get и delete — несколько ID (до 100).",
     ],
   },
   {
@@ -638,18 +677,24 @@ export const CLI_COMMANDS: readonly CommandSpec[] = [
     group: "code",
     summary: "Выполнить код на сервере (SP-XML Script).",
     usage: [
+      String.raw`wtctl exec --input-file script.js [--params-file params.json | --params '{\"name\":\"…\"}'] [--json-result]`,
+      "wtctl exec --stdin [--json-result]",
       "wtctl exec 'КОД' [-p ключ=значение] [--param-json ключ=JSON]",
       "wtctl exec 'КОД' --params-file params.json",
-      String.raw`wtctl exec --input-file script.js [--params-file params.json | --params '{\"name\":\"…\"}']`,
-      "wtctl exec --stdin",
     ],
     options: [
       ...inputOptions(
-        "Файл с кодом SP-XML Script.",
+        "Файл с кодом SP-XML Script (для многострочного кода).",
         "Прочитать код из stdin.",
         "Код в аргументе команды.",
         "КОД",
       ),
+      {
+        name: "json-result",
+        type: "boolean",
+        description:
+          "Кодировать RESULT через EncodeJson и вернуть JSON с типами number, boolean и null (64-битные ID — строкой).",
+      },
       {
         name: "params",
         short: "p",
@@ -675,7 +720,8 @@ export const CLI_COMMANDS: readonly CommandSpec[] = [
       },
     ],
     notes: [
-      "Код присваивает массив RESULT, например RESULT = [{name: doc.TopElem.name + ''}]; числа и логические приходят строками.",
+      "Для многострочного кода используются --input-file или --stdin: на Windows wtctl.cmd обрезает позиционный аргумент по переносу строки.",
+      "Код присваивает массив RESULT, например RESULT = [{name: doc.TopElem.name + ''}]; без --json-result числа и логические приходят строками.",
       "String() в ответ не попадает, дата — не везде: приводить к строке так — x + '', StrDate(d).",
       "Ошибка кода — в error.details.scriptError. Нужно право execute; отката нет.",
     ],
@@ -1404,6 +1450,7 @@ export const CLI_COMMANDS: readonly CommandSpec[] = [
           {
             name: "timeout-ms",
             type: "string",
+            overridesGlobal: true,
             valueLabel: "N",
             description: "Таймаут запросов к серверу в миллисекундах.",
           },
@@ -1416,6 +1463,7 @@ export const CLI_COMMANDS: readonly CommandSpec[] = [
           {
             name: "output-limit-bytes",
             type: "string",
+            overridesGlobal: true,
             valueLabel: "N",
             description: "Предел размера вывода в байтах.",
           },
@@ -1588,10 +1636,31 @@ export const CLI_COMMANDS: readonly CommandSpec[] = [
     ],
   },
   {
+    name: "sdk",
+    group: "config",
+    summary: "Путь к SDK: path.",
+    subcommands: [
+      {
+        name: "path",
+        summary: "Путь и file:// URL точки входа SDK (dist/index.js).",
+        usage: ["wtctl sdk path", "wtctl sdk path --format raw", "wtctl sdk path --json"],
+        notes: [
+          "К серверу не обращается и файл подключений не читает.",
+          "С --format raw печатает путь к dist/index.js; в JSON возвращает {path, url, version}.",
+        ],
+      },
+    ],
+    notes: [
+      "К серверу не обращается и файл подключений не читает.",
+      "Позволяет скриптам импортировать установленный SDK без ручного поиска пакета.",
+    ],
+  },
+  {
     name: "version",
     group: "config",
     summary: "Версия клиента.",
     usage: ["wtctl version"],
+    notes: ["С --json включает поле sdk ({path, url}) с точкой входа SDK."],
   },
 ];
 

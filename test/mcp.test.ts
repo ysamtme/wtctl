@@ -10,6 +10,8 @@ import { HcmMcpTools, createHcmMcpServer } from "../src/mcp/server.js";
 import type { RuntimePort } from "../src/cli/types.js";
 import type { OperationDefinition, OperationEffect, OperationResult } from "../src/contracts.js";
 import { HcmError } from "../src/errors.js";
+import { WsHcmApiError } from "../src/protocol/error.js";
+import { parseXml } from "../src/protocol/xml.js";
 import { HcmRuntime } from "../src/runtime.js";
 import type { ConnectionConfig } from "../src/contracts.js";
 import { mcpJson } from "./mcp-json.js";
@@ -470,6 +472,7 @@ test("hcm_script читает код из локального файла и п�
   ]);
   const missing = structured(await f.tools.invoke("hcm_script", { file: `${file}.absent` }));
   assert.equal(missing.error?.code, "mcp.file_unreadable");
+  assert.equal(missing.error?.message, "Файл с кодом не найден.");
   const relative = structured(
     await f.tools.invoke("hcm_script", { file: "examples/script-params.js" }),
   );
@@ -479,6 +482,7 @@ test("hcm_script читает код из локального файла и п�
   try {
     const dirResult = structured(await f.tools.invoke("hcm_script", { file: directory }));
     assert.equal(dirResult.error?.code, "mcp.file_unreadable");
+    assert.equal(dirResult.error?.message, "По этому пути папка, а нужен файл с кодом.");
     const huge = join(directory, "huge.js");
     writeFileSync(huge, "");
     truncateSync(huge, 16 * 1024 * 1024 + 1);
@@ -621,11 +625,11 @@ test("все неверные вводы отклоняются до runtime, с
     assert.doesNotMatch(JSON.stringify(result), /synthetic-private-value/);
   }
   // Пустая строка названа так прямо, без строки про ID.
-  const empty = structured(await fixture().tools.invoke("hcm_schema", { type: "x", search: "" }));
+  const empty = structured(await fixture().tools.invoke("hcm_schema", { type: "x", path: "" }));
   assert.deepEqual(empty.error?.details, {
     validation: [
       {
-        path: "search",
+        path: "path",
         code: "too_small",
         minimum: 1,
         message: "Пустая строка: убери аргумент.",
@@ -633,6 +637,23 @@ test("все неверные вводы отклоняются до runtime, с
     ],
   });
   assert.equal(empty.error?.hint, "Причины — в details.validation.");
+  // В hcm_schema пустая строка search трактуется как отсутствие фильтра.
+  const emptySearch = fixture();
+  assert.equal(
+    structured(await emptySearch.tools.invoke("hcm_schema", { type: "x", search: "" })).ok,
+    true,
+  );
+  assert.deepEqual(emptySearch.calls, [{ id: "schema.get", args: { type: "x", search: "" } }]);
+  // Лишний аргумент connection получает адресную подсказку о настройке подключения и CLI.
+  const extraConnection = structured(
+    await fixture().tools.invoke("hcm_status", { connection: "other" }),
+  );
+  assert.equal(extraConnection.error?.code, "mcp.invalid_arguments");
+  assert.match(extraConnection.error?.message ?? "", /лишний аргумент connection/);
+  assert.match(
+    extraConnection.error?.hint ?? "",
+    /Одно подключение MCP-сервера задаётся в настройках.*wtctl -c ИМЯ/,
+  );
   // Граница названа в самом сообщении.
   const big = structured(await fixture().tools.invoke("hcm_api_list", { limit: 1000 }));
   assert.deepEqual(
@@ -950,16 +971,98 @@ test("запись на диск в MCP идёт через hcm_api_write (ил�
 });
 
 test("MCP усиливает подсказку при серии сетевых PLATFORM_HTTP, не блокирует вызовы и сбрасывает счётчик после ответа сервера", async () => {
-  type Mode =
-    | "network"
-    | "http503"
-    | "batchNetwork"
-    | "checkFailed"
-    | "writeDisabled"
-    | "localScript"
-    | "http500"
-    | "ok";
-  let mode: Mode = "network";
+  const err = (
+    code: string,
+    message: string,
+    extra: Partial<NonNullable<OperationResult["error"]>> = {},
+    data?: unknown,
+  ): Omit<OperationResult, "meta"> => ({
+    ok: false,
+    error: { code, message, ...extra },
+    ...(data === undefined ? {} : { data }),
+  });
+  const modes = {
+    network: err("PLATFORM_HTTP", "Сервер недоступен.", {
+      hint: "Проверить связь через runtime.status.",
+    }),
+    http503: err("PLATFORM_HTTP", "Сервер недоступен (HTTP 503).", {
+      hint: "Проверить связь через runtime.status.",
+      details: { status: 503 },
+    }),
+    batchNetwork: err(
+      "BATCH_FAILED",
+      "Шаг пакета не выполнен.",
+      { hint: "См. results." },
+      {
+        results: [
+          {
+            ok: false,
+            error: { code: "PLATFORM_HTTP", message: "Нет связи.", hint: "runtime.status" },
+            meta: { operationId: "runtime.status", connection: "test", durationMs: 0 },
+          },
+        ],
+      },
+    ),
+    checkNetwork: err(
+      "CHECK_FAILED",
+      "Проверка подключения не пройдена: login.",
+      { hint: "Проверить связь через runtime.status.", details: { networkLoss: true } },
+      {
+        checks: [
+          { name: "login", result: "failed", reason: "Нет связи: проверить runtime.status." },
+        ],
+      },
+    ),
+    checkApp: err(
+      "CHECK_FAILED",
+      "Проверка подключения не пройдена: portal.",
+      { hint: "HTTP 500: проверить порт" },
+      {
+        checks: [
+          { name: "login", result: "ok" },
+          { name: "portal", result: "failed", reason: "HTTP 500: проверить порт" },
+        ],
+      },
+    ),
+    agentNetwork: err("AGENT_STATUS_FAILED", "Проверить состояние не удалось.", {
+      hint: "Повторять запуск не нужно (поток 1): проверить состояние через agents.status.",
+      mutationOutcome: "confirmed",
+      details: { started: true, threadId: "1", causeCode: "PLATFORM_HTTP" },
+    }),
+    agentSoap500: err("AGENT_STATUS_FAILED", "Проверить состояние не удалось.", {
+      hint: "Повторять запуск не нужно (поток 1).",
+      mutationOutcome: "confirmed",
+      details: { started: true, threadId: "1", causeCode: "PLATFORM_SOAP-FAULT", status: 500 },
+    }),
+    writeDisabled: err("WRITE_DISABLED", "Запись запрещена."),
+    fileIsDocument: err("FILE_IS_DOCUMENT", "Адрес — документ объекта."),
+    invalidLogFile: err("INVALID_LOG_FILE", "Неверное имя файла лога."),
+    patchPathMissing: err("PATCH_PATH_MISSING", "Поля нет в документе."),
+    localScript: err("SCRIPT_FAILED", "ES6", {
+      mutationOutcome: "not_sent",
+      details: { line: 1, token: "let" },
+    }),
+    batchLocal: err(
+      "BATCH_FAILED",
+      "Шаг пакета не выполнен.",
+      {},
+      {
+        results: [
+          {
+            ok: false,
+            error: { code: "INVALID_REFERENCE", message: "Ссылка не найдена." },
+            meta: { operationId: "objects.get", connection: "test", durationMs: 0 },
+          },
+        ],
+      },
+    ),
+    http500: err("PLATFORM_HTTP", "Сервер отклонил запрос (HTTP 500).", {
+      hint: "Обычная причина.",
+      details: { status: 500 },
+    }),
+    ok: { ok: true, data: { ok: true } },
+  } as const;
+  let mode: keyof typeof modes = "network";
   const runtime: RuntimePort = {
     listOperations: () => ({ operations: [], total: 0 }),
     describe: () => ({
@@ -970,139 +1073,161 @@ test("MCP усиливает подсказку при серии сетевых
       description: "",
       inputSchema: {},
     }),
-    getOperationEffect: (id) => (id === "objects.create" ? "write" : "read"),
-    call: async (id) => {
-      const meta = { operationId: id, connection: "test", durationMs: 0 };
-      if (mode === "network")
-        return {
-          ok: false,
-          error: {
-            code: "PLATFORM_HTTP",
-            message: "Сервер недоступен.",
-            hint: "Проверить связь через runtime.status.",
-          },
-          meta,
-        };
-      if (mode === "http503")
-        return {
-          ok: false,
-          error: {
-            code: "PLATFORM_HTTP",
-            message: "Сервер недоступен (HTTP 503).",
-            hint: "Проверить связь через runtime.status.",
-            details: { status: 503 },
-          },
-          meta,
-        };
-      if (mode === "batchNetwork")
-        return {
-          ok: false,
-          error: { code: "BATCH_FAILED", message: "Шаг пакета не выполнен.", hint: "См. results." },
-          data: {
-            results: [
-              {
-                ok: false,
-                error: { code: "PLATFORM_HTTP", message: "Нет связи.", hint: "runtime.status" },
-                meta: { operationId: "runtime.status", connection: "test", durationMs: 0 },
-              },
-            ],
-          },
-          meta,
-        };
-      if (mode === "checkFailed")
-        return {
-          ok: false,
-          error: {
-            code: "CHECK_FAILED",
-            message: "Проверка подключения не пройдена: login.",
-            hint: "Проверить связь через runtime.status.",
-          },
-          data: {
-            checks: [
-              { name: "login", result: "failed", reason: "Нет связи: проверить runtime.status." },
-            ],
-          },
-          meta,
-        };
-      if (mode === "writeDisabled")
-        return {
-          ok: false,
-          error: { code: "WRITE_DISABLED", message: "Запись запрещена." },
-          meta,
-        };
-      if (mode === "localScript")
-        return {
-          ok: false,
-          error: {
-            code: "SCRIPT_FAILED",
-            message: "ES6",
-            mutationOutcome: "not_sent",
-            details: { line: 1, token: "let" },
-          },
-          meta,
-        };
-      if (mode === "http500")
-        return {
-          ok: false,
-          error: {
-            code: "PLATFORM_HTTP",
-            message: "Сервер отклонил запрос (HTTP 500).",
-            hint: "Обычная причина.",
-            details: { status: 500 },
-          },
-          meta,
-        };
-      return { ok: true, data: { ok: true }, meta };
-    },
+    getOperationEffect: (id) =>
+      id === "objects.create" ? "write" : id === "agents.run" ? "execute" : "read",
+    call: async (id) => ({
+      ...modes[mode],
+      meta: { operationId: id, connection: "test", durationMs: 0 },
+    }),
     close: async () => undefined,
   };
   const tools = new HcmMcpTools(runtime);
+  const escalated = /Уже несколько запросов подряд не получили ответа от сервера/;
 
   const first = structured(await tools.invoke("hcm_status", {}));
-  assert.doesNotMatch(first.error?.hint ?? "", /Уже несколько запросов подряд/);
+  assert.doesNotMatch(first.error?.hint ?? "", escalated);
   assert.match(first.error?.hint ?? "", /hcm_status/);
 
-  // Локальные операции, локальные отказы и CHECK_FAILED не сбрасывают счётчик сетевой аварии.
+  // Локальные операции и доотправочные/локальные коды отказа не сбрасывают счётчик сетевой аварии.
   await tools.invoke("hcm_api_list", {});
   await tools.invoke("hcm_api_read", { operationId: "objects.create", args: {} });
-  mode = "writeDisabled";
-  await tools.invoke("hcm_object_create", { type: "group", data: { name: "x" } });
-  mode = "localScript";
-  await tools.invoke("hcm_script", { code: "let x = 1;" });
-  mode = "checkFailed";
-  const checkRes = structured(await tools.invoke("hcm_check", {}));
-  assert.match(checkRes.error?.hint ?? "", /hcm_status/);
-  assert.match(
-    (checkRes.data as { checks: { reason: string }[] }).checks[0]!.reason ?? "",
-    /hcm_status/,
-  );
+  for (const [m, name, args] of [
+    ["writeDisabled", "hcm_object_create", { type: "group", data: {} }],
+    [
+      "fileIsDocument",
+      "hcm_api_read",
+      { operationId: "files.read", args: { url: "x-local://wt_data/objects/0001/01.xml" } },
+    ],
+    ["invalidLogFile", "hcm_logs_read", { file: "../bad.log" }],
+    ["patchPathMissing", "hcm_object_patch", { id: "1", remove: ["a"] }],
+    ["localScript", "hcm_script", { code: "let x = 1;" }],
+    ["batchLocal", "hcm_api_read", { operationId: "runtime.batch", args: {} }],
+  ] as const) {
+    mode = m;
+    await tools.invoke(name, args);
+  }
 
-  mode = "http503";
-  const second = structured(await tools.invoke("hcm_types", {}));
-  assert.match(
-    second.error?.hint ?? "",
-    /Уже несколько запросов подряд не получили ответа от сервера/,
-  );
+  // hcm_check с сетевой потерей увеличивает счётчик до 2 и эскалирует; прикладной сбой сбрасывает.
+  mode = "checkNetwork";
+  const checkNet = structured(await tools.invoke("hcm_check", {}));
+  assert.match(checkNet.error?.hint ?? "", escalated);
+  assert.match((checkNet.data as { checks: { reason: string }[] }).checks[0]!.reason, /hcm_status/);
+  mode = "checkApp";
+  assert.doesNotMatch(structured(await tools.invoke("hcm_check", {})).error?.hint ?? "", escalated);
 
-  // Сетевой сбой внутри runtime.batch тоже эскалируется.
-  mode = "batchNetwork";
-  const batchErr = structured(
-    await tools.invoke("hcm_api_read", { operationId: "runtime.batch", args: {} }),
-  );
-  assert.match(
-    batchErr.error?.hint ?? "",
-    /Уже несколько запросов подряд не получили ответа от сервера/,
-  );
-
-  // HTTP 500 значит, что сервер ответил — счётчик сбрасывается и эскалации нет.
-  mode = "http500";
-  const server500 = structured(await tools.invoke("hcm_schema", { url: "x-local://wtv/x.xmd" }));
-  assert.doesNotMatch(server500.error?.hint ?? "", /Уже несколько запросов подряд/);
-
-  // Первый сетевой сбой после ответа сервера снова без префикса, а восстановление не заблокировано.
+  // Сетевой сбой опроса agents.run эскалируется с сохранением подсказки confirmed; HTTP 503 и batch тоже.
   mode = "network";
-  const afterReset = structured(await tools.invoke("hcm_status", {}));
-  assert.doesNotMatch(afterReset.error?.hint ?? "", /Уже несколько запросов подряд/);
+  assert.doesNotMatch(
+    structured(await tools.invoke("hcm_status", {})).error?.hint ?? "",
+    escalated,
+  );
+  mode = "agentNetwork";
+  const agentNet = structured(
+    await tools.invoke("hcm_api_execute", { operationId: "agents.run", args: { id: "1" } }),
+  );
+  assert.match(
+    agentNet.error?.hint ?? "",
+    /Уже несколько запросов подряд.*Повторять запуск не нужно.*hcm_api_read \(agents\.status\)/,
+  );
+  mode = "http503";
+  assert.match(structured(await tools.invoke("hcm_types", {})).error?.hint ?? "", escalated);
+  mode = "batchNetwork";
+  assert.match(
+    structured(await tools.invoke("hcm_api_read", { operationId: "runtime.batch", args: {} })).error
+      ?.hint ?? "",
+    escalated,
+  );
+
+  // Ответ сервера (SOAP 500 на опросе агента, HTTP 500) сбрасывает счётчик; восстановление не блокируется.
+  mode = "agentSoap500";
+  assert.doesNotMatch(
+    structured(
+      await tools.invoke("hcm_api_execute", { operationId: "agents.run", args: { id: "1" } }),
+    ).error?.hint ?? "",
+    escalated,
+  );
+  mode = "network";
+  assert.doesNotMatch(
+    structured(await tools.invoke("hcm_status", {})).error?.hint ?? "",
+    escalated,
+  );
+  mode = "http500";
+  assert.doesNotMatch(
+    structured(await tools.invoke("hcm_schema", { url: "x-local://wtv/x.xmd" })).error?.hint ?? "",
+    escalated,
+  );
+  mode = "network";
+  assert.doesNotMatch(
+    structured(await tools.invoke("hcm_status", {})).error?.hint ?? "",
+    escalated,
+  );
   mode = "ok";
   assert.equal(structured(await tools.invoke("hcm_status", {})).ok, true);
+});
+
+test("сквозной MCP: пустой search в hcm_schema, реальные runtime.check и agents.run в счётчике потерь связи", async () => {
+  let loginError: Error | undefined;
+  let pollError: Error | undefined;
+  const { runtime } = fakeRuntime(
+    {
+      "native.session.open": () => {
+        if (loginError) throw loginError;
+        return { opened: true };
+      },
+      "native.rpc.call": (args) => {
+        if (args.target === "tools.amgr_get_agent_list_json") {
+          if (pollError) throw pollError;
+          return parseXml('<ResultData><Result VALUE-TYPE="string">[]</Result></ResultData>');
+        }
+        if (loginError) throw loginError;
+        return { Result: "2025.2" };
+      },
+      "native.spxml2.getAppInfo": {
+        default_db_name: "wt",
+        databases: [{ id: "wt", catalogs: [{ id: "collaborators" }] }],
+      },
+      "native.spxml2.getForm":
+        '<SPXML-FORM><item><id TYPE="integer"/><nested><inner TYPE="string"/></nested></item></SPXML-FORM>',
+      "native.lds.xQuery": { Data: "", EOF: "true" },
+      "web.rpc.call": parseXml(
+        '<ResultData><Result VALUE-TYPE="Object"><error VALUE-TYPE="integer">0</error><error_text VALUE-TYPE="string"/><ticks VALUE-TYPE="integer">1</ticks><total VALUE-TYPE="integer">1</total><columns VALUE-TYPE="Array"/><data VALUE-TYPE="Object"/><result VALUE-TYPE="Array"><e VALUE-TYPE="Object"><started VALUE-TYPE="bool">1</started><alreadyRunning VALUE-TYPE="bool">0</alreadyRunning><threadId VALUE-TYPE="string">42</threadId><codeType VALUE-TYPE="string">js</codeType><from VALUE-TYPE="string">2026-10-09T20:31:17+00:00</from><to VALUE-TYPE="string">2026-10-09T20:31:17+00:00</to></e></result></Result></ResultData>',
+      ),
+    },
+    { permissions: { write: true, execute: true } },
+  );
+  const tools = new HcmMcpTools(runtime);
+  try {
+    const schema = structured(await tools.invoke("hcm_schema", { type: "item", search: "" }));
+    assert.deepEqual(
+      (schema.data as { fields: { path: string }[] }).fields.map((f) => f.path),
+      ["id", "nested"],
+    );
+
+    loginError = new WsHcmApiError("http", "ECONNREFUSED", { details: { network: "refused" } });
+    assert.doesNotMatch(
+      structured(await tools.invoke("hcm_status", {})).error?.hint ?? "",
+      /Уже несколько запросов подряд/,
+    );
+    const c1 = structured(await tools.invoke("hcm_check", {}));
+    assert.equal(c1.error?.details?.networkLoss, true);
+    assert.match(c1.error?.hint ?? "", /Уже несколько запросов подряд/);
+
+    loginError = undefined;
+    const c2 = structured(await tools.invoke("hcm_check", {}));
+    assert.equal(c2.error?.details?.networkLoss, undefined);
+    assert.doesNotMatch(c2.error?.hint ?? "", /Уже несколько запросов подряд/);
+
+    pollError = new WsHcmApiError("http", "ECONNRESET", { details: { network: "reset" } });
+    const a1 = structured(
+      await tools.invoke("hcm_api_execute", { operationId: "agents.run", args: { id: "0x10" } }),
+    );
+    assert.equal(a1.error?.code, "AGENT_STATUS_FAILED");
+    assert.doesNotMatch(a1.error?.hint ?? "", /Уже несколько запросов подряд/);
+    const a2 = structured(
+      await tools.invoke("hcm_api_execute", { operationId: "agents.run", args: { id: "0x10" } }),
+    );
+    assert.match(a2.error?.hint ?? "", /Уже несколько запросов подряд.*Повторять запуск не нужно/);
+  } finally {
+    await runtime.close();
+  }
 });

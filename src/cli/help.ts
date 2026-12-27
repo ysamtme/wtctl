@@ -17,11 +17,12 @@ const USAGE = "wtctl [--config ФАЙЛ] [-c ИМЯ] [--format ВИД | --json] 
 
 const NOTES: readonly string[] = [
   "Аргументы и примеры команды: wtctl help КОМАНДА [ПОДКОМАНДА].",
-  "В терминале выводятся таблицы, сводки и текст; при перенаправлении (в скриптах и pipe) и с --json — JSON {ok, data, meta} (help, guide и completion без --json печатают текст).",
-  "Форматы: table — читаемый вывод и при перенаправлении; jsonl — по объекту JSON на строку; raw — данные как есть. У result read/export свой --format.",
-  "Код выхода: 0 — успех, 1 — ошибка операции, записи в stdout или закрытия сессии, 2 — ошибка аргументов, 3 — ответ сохранён локально (result read/export или --output).",
-  "С --output в JSON сводка идёт в stdout (при ошибке в файл — ok:false); в остальных форматах — в stderr (если перенаправлены оба потока — в stdout; -q скрывает), при отказе файл не создаётся (кроме check/run); help/guide/completion без --json пишут без сводки.",
-  "ID передаётся строкой: 0x… или десятичной записью. При коде 1, 3 или error.mutationOutcome = indeterminate запись не повторять без проверки объекта.",
+  "Без файла подключения: WTCTL_URL, WTCTL_USERNAME, WTCTL_PASSWORD.",
+  "В терминале — таблицы, сводки и текст; при перенаправлении и с --json — JSON {ok, data, meta} (help, guide и completion без --json печатают текст).",
+  "Форматы: table — читаемый вывод; jsonl — по объекту на строку; raw — как есть. У result read/export свой --format.",
+  "Код выхода: 0 — успех, 1 — ошибка, 2 — аргументы, 3 — ответ сохранён локально (result read/export или --output).",
+  "С --output: в JSON сводка идёт в stdout (при ошибке в файл — ok:false); иначе — в stderr (-q скрывает), при отказе файл не создаётся (кроме check/run).",
+  "ID — строкой (0x… или десятичной). При коде 1, 3 или mutationOutcome=indeterminate запись не повторять без проверки.",
 ];
 
 /** Команда справки к ошибке разбора: справка самой команды, если она есть. */
@@ -31,13 +32,22 @@ export function helpCommand(command: string | undefined): string {
     : "wtctl help";
 }
 
+const COMMAND_SUGGESTIONS: Readonly<Record<string, readonly string[]>> = {
+  script: ["exec"],
+};
+
 /** Справка команды; неизвестную команду отказ называет как набрана, с похожими. */
 function topic(command: string): CommandSpec {
   const spec = lookupCommand(command);
   if (spec !== undefined) return spec;
-  const near = [...visibleCommands().map((item) => item.name), "help"].filter((name) =>
-    isSimilarName(name, command),
-  );
+  const lower = command.toLowerCase();
+  const suggested = Object.hasOwn(COMMAND_SUGGESTIONS, lower) ? COMMAND_SUGGESTIONS[lower]! : [];
+  const near = [
+    ...suggested,
+    ...[...visibleCommands().map((item) => item.name), "help"].filter((name) =>
+      isSimilarName(name, command),
+    ),
+  ];
   throw new CliInputError(
     printableName(command) ? `Команды wtctl ${command} нет.` : "Неизвестная команда.",
     similarHint(near).trimEnd() || undefined,

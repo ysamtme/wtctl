@@ -1,11 +1,18 @@
 import { resolve } from "node:path";
 import { describeHcmOperation, listHcmOperations } from "../catalog.js";
-import { markServedByMcp } from "../config.js";
-import type { OperationFilter, OperationResult } from "../contracts.js";
+import {
+  MAX_OUTPUT_LIMIT_BYTES,
+  MAX_TIMEOUT_MS,
+  MIN_OUTPUT_LIMIT_BYTES,
+  MIN_TIMEOUT_MS,
+  markServedByMcp,
+} from "../config.js";
+import type { ConnectionConfig, OperationFilter, OperationResult } from "../contracts.js";
 import { HcmError } from "../errors.js";
 import { errorInFrontendTerms } from "../frontend-names.js";
 import { guide, type LocalInstall } from "../guide.js";
 import { discoverOperations, operationHelp } from "../operation-help.js";
+import { executeScriptJson } from "../scripts.js";
 import { VERSION } from "../version.js";
 import {
   CliInputError,
@@ -19,6 +26,7 @@ import {
   requirePositional,
   stringOption,
   usesLocalFormatArgv,
+  usesLocalOption,
   type CliArguments,
 } from "./arguments.js";
 import { commandInvocation, type Invocation } from "./commands.js";
@@ -32,7 +40,8 @@ import {
   resolveOutputMode,
   type OutputMode,
 } from "./format/index.js";
-import { cliHelp, cliHelpText, helpCommand } from "./help.js";
+import { cliHelp, cliHelpText, helpCommand, requireCommand } from "./help.js";
+import { resolveSdkLocation } from "./local-install.js";
 import {
   attachAgentRunLogs,
   confirmDestructiveAction,
@@ -40,7 +49,7 @@ import {
 } from "./interactive.js";
 import {
   planLogExecution,
-  resolveLogFile,
+  reportResolvedLogFile,
   runLogStream,
   runLogTail,
   type LogExecutionPlan,
@@ -130,16 +139,44 @@ export async function runCli(
       return await emitText(cliHelpText(topic, subcommand), parsed, io);
     }
     const outputMode = command === "mcp" ? undefined : resolveOutputMode(parsed, io);
+    const globalOutputLimitBytes = usesLocalOption(parsed, "output-limit-bytes")
+      ? undefined
+      : integerOption(parsed, "output-limit-bytes", MIN_OUTPUT_LIMIT_BYTES, MAX_OUTPUT_LIMIT_BYTES);
+    const globalTimeoutMs = usesLocalOption(parsed, "timeout-ms")
+      ? undefined
+      : integerOption(parsed, "timeout-ms", MIN_TIMEOUT_MS, MAX_TIMEOUT_MS);
     if (command === "version") {
       rejectPasswordStdin(parsed, "Ввод пароля не нужен для version.");
       exactPositionals(parsed, 1);
       assertFormatSupported("cli.version", outputMode!.format);
+      const sdk = resolveSdkLocation(dependencies.local);
       return await emit(
         frontendResult("cli.version", "unselected", {
           name: "wtctl",
           version: VERSION,
           node: process.versions.node,
+          ...(sdk === undefined ? {} : { sdk }),
         }),
+        parsed,
+        io,
+        undefined,
+        outputMode,
+      );
+    }
+    if (command === "sdk") {
+      rejectPasswordStdin(parsed, "Ввод пароля не нужен для sdk.");
+      requireCommand(parsed.positionals);
+      exactPositionals(parsed, 2);
+      assertFormatSupported("cli.sdk.path", outputMode!.format);
+      const sdk = resolveSdkLocation(dependencies.local);
+      if (!sdk)
+        throw new HcmError(
+          "SDK_NOT_FOUND",
+          "Точка входа SDK (dist/index.js) не найдена рядом с командой.",
+          "Переустановить пакет wtctl или собрать его командой npm run build.",
+        );
+      return await emit(
+        frontendResult("cli.sdk.path", "unselected", { ...sdk, version: VERSION }),
         parsed,
         io,
         undefined,
@@ -275,13 +312,23 @@ export async function runCli(
         logPlan?.kind === "stream")
         ? TTY_DEFAULT_OUTPUT_LIMIT_BYTES
         : undefined;
-    const load = () =>
-      dependencies.loadConfiguration({
+    const load = async (): Promise<ConnectionConfig> => {
+      const loaded = await dependencies.loadConfiguration({
         ...optional("configPath", stringOption(selected, "config")),
         ...optional("connection", stringOption(selected, "connection")),
         ...optional("password", password),
         ...optional("defaultOutputLimitBytes", defaultOutputLimitBytes),
+        ...optional("outputLimitBytes", globalOutputLimitBytes),
+        ...optional("timeoutMs", globalTimeoutMs),
       });
+      return globalOutputLimitBytes === undefined && globalTimeoutMs === undefined
+        ? loaded
+        : {
+            ...loaded,
+            ...optional("outputLimitBytes", globalOutputLimitBytes),
+            ...optional("timeoutMs", globalTimeoutMs),
+          };
+    };
     if (command === "mcp") {
       const served = async () => markServedByMcp(await load());
       // MCP-сервер без настроек всё равно стартует: его инструменты отвечают, что настроить.
@@ -402,69 +449,68 @@ export async function runCli(
       result = outcome.result;
     } else {
       let callArgs = invocation!.args;
-      if (logPlan?.kind === "single" && logPlan.resolveType && typeof callArgs.file === "string") {
-        const resolved = await resolveLogFile(
-          callArgs.file,
+      const confirmTarget =
+        interactiveConfirm && parsed.options.yes !== true
+          ? command === "object" && action === "delete" && parsed.options.permanent !== true
+            ? ("objects.delete" as const)
+            : command === "files" && action === "delete" && parsed.options.permanent !== true
+              ? ("files.delete" as const)
+              : command === "tasks" && action === "kill"
+                ? ("web.spxml.killAsyncMethod" as const)
+                : command === "agent" && action === "cancel"
+                  ? ("agents.cancel" as const)
+                  : undefined
+          : undefined;
+      if (confirmTarget !== undefined) {
+        const confirmed = await confirmDestructiveAction(
+          confirmTarget,
+          callArgs,
+          config,
           runtime,
+          io,
+          progress,
+        );
+        if (!confirmed) {
+          await closeRuntimeOnce();
+          return 1;
+        }
+        if (confirmTarget === "objects.delete") {
+          callArgs = { ...callArgs, permanent: true };
+        }
+        progress.start(
+          confirmTarget === "web.spxml.killAsyncMethod"
+            ? "Остановка задачи…"
+            : confirmTarget === "agents.cancel"
+              ? "Остановка агента…"
+              : "Удаление…",
+        );
+      }
+      result =
+        command === "exec" && parsed.options["json-result"] === true
+          ? await executeScriptJson(
+              (id, args) => runtime!.call(id, args),
+              callArgs.code,
+              callArgs.params,
+              { connection: config.name },
+            )
+          : await runtime.call(invocation!.operationId, callArgs);
+      if (logPlan?.kind === "single" && logPlan.resolveType) {
+        await reportResolvedLogFile(
+          result,
           io,
           outputMode!,
           parsed.options.quiet === true,
           progress,
         );
-        if (!resolved.ok) {
-          result = resolved.result;
-          callArgs = {};
-        } else {
-          callArgs = { ...callArgs, file: resolved.file };
-          result = await runtime.call(invocation!.operationId, callArgs);
-        }
-      } else {
-        const confirmTarget =
-          interactiveConfirm && parsed.options.yes !== true
-            ? command === "object" && action === "delete" && parsed.options.permanent !== true
-              ? ("objects.delete" as const)
-              : command === "files" && action === "delete" && parsed.options.permanent !== true
-                ? ("files.delete" as const)
-                : command === "tasks" && action === "kill"
-                  ? ("web.spxml.killAsyncMethod" as const)
-                  : command === "agent" && action === "cancel"
-                    ? ("agents.cancel" as const)
-                    : undefined
-            : undefined;
-        if (confirmTarget !== undefined) {
-          const confirmed = await confirmDestructiveAction(
-            confirmTarget,
-            callArgs,
-            config,
-            runtime,
-            io,
-            progress,
-          );
-          if (!confirmed) {
-            await closeRuntimeOnce();
-            return 1;
-          }
-          if (confirmTarget === "objects.delete") {
-            callArgs = { ...callArgs, permanent: true };
-          }
-          progress.start(
-            confirmTarget === "web.spxml.killAsyncMethod"
-              ? "Остановка задачи…"
-              : confirmTarget === "agents.cancel"
-                ? "Остановка агента…"
-                : "Удаление…",
-          );
-        }
-        result = await runtime.call(invocation!.operationId, callArgs);
-        if (command === "agent" && action === "run" && parsed.options.logs === true && result.ok) {
-          result = await attachAgentRunLogs(
-            result,
-            runtime,
-            config,
-            progress,
-            stringOption(parsed, "output") !== undefined,
-          );
-        }
+      }
+      if (command === "agent" && action === "run" && parsed.options.logs === true && result.ok) {
+        result = await attachAgentRunLogs(
+          result,
+          runtime,
+          config,
+          progress,
+          stringOption(parsed, "output") !== undefined,
+        );
       }
     }
 

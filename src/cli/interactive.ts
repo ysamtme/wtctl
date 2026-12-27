@@ -132,7 +132,28 @@ export async function confirmDestructiveAction(
   let question: string;
   const entries: [string, string][] = [["Подключение", connectionLine]];
 
-  if (operationId === "objects.delete") {
+  if (operationId === "objects.delete" && Array.isArray(args.ids)) {
+    await progress.stop();
+    const ids = args.ids.filter((item): item is string => typeof item === "string");
+    const n = ids.length;
+    const noun =
+      n % 10 === 1 && n % 100 !== 11
+        ? "объект"
+        : n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 12 || n % 100 > 14)
+          ? "объекта"
+          : "объектов";
+    entries.push(["Объектов", styler.bold(String(n))]);
+    if (typeof args.type === "string") entries.push(["Тип", sanitizeTerminalText(args.type)]);
+    if (typeof args.dbName === "string") entries.push(["База", sanitizeTerminalText(args.dbName)]);
+    if (typeof args.catalog === "string")
+      entries.push(["Каталог", sanitizeTerminalText(args.catalog)]);
+    if (n)
+      entries.push([
+        "ID",
+        `${ids.slice(0, 5).map(sanitizeTerminalText).join(", ")}${n > 5 ? `, … (+${n - 5})` : ""}`,
+      ]);
+    question = `Удалить ${n} ${noun} без возможности восстановления? [y/N] `;
+  } else if (operationId === "objects.delete") {
     progress.update("Проверка объекта…");
     const getArgs: Record<string, unknown> = {};
     if (typeof args.id === "string") getArgs.id = args.id;

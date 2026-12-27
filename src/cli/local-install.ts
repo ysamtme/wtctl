@@ -1,7 +1,7 @@
 import { existsSync, realpathSync } from "node:fs";
 import { dirname, join } from "node:path";
 import process from "node:process";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import type { LocalInstall } from "../guide.js";
 
 /** Где лежат Node.js этого процесса, файл команды и SDK; undefined, если скрипт не файл. */
@@ -14,10 +14,26 @@ export function localInstall(): LocalInstall | undefined {
   } catch {
     return undefined;
   }
-  const sdk = join(dirname(script), "..", "index.js");
+  const candidates = [
+    join(dirname(script), "..", "index.js"),
+    ...(script.endsWith(".ts") ? [join(dirname(script), "..", "..", "dist", "index.js")] : []),
+  ];
+  const sdkPath = candidates.find(existsSync);
   return {
     node: process.execPath,
     script,
-    ...(existsSync(sdk) ? { sdk: pathToFileURL(sdk).href } : {}),
+    ...(sdkPath !== undefined ? { sdk: pathToFileURL(sdkPath).href } : {}),
   };
+}
+
+/** Путь на диске и file:// URL точки входа SDK из сведений о локальной установке. */
+export function resolveSdkLocation(
+  local: LocalInstall | undefined,
+): { readonly path: string; readonly url: string } | undefined {
+  if (!local?.sdk) return undefined;
+  try {
+    return { path: fileURLToPath(local.sdk), url: local.sdk };
+  } catch {
+    return undefined;
+  }
 }

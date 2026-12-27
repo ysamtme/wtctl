@@ -30,6 +30,7 @@ import {
   parseExecParams,
   parsePatchFlags,
   parseScalarArg,
+  parseSetFileFlags,
   parseWhereFlags,
   resolvePositionalSearch,
 } from "./input.js";
@@ -368,6 +369,56 @@ async function queryCommand(args: CliArguments, io: CliIo): Promise<Invocation> 
   };
 }
 
+/** Один объект или список ID (позиционно или через --ids, до 100) для object get и object delete. */
+function objectTargetOrMany(args: CliArguments): Record<string, unknown> {
+  const rawIds = repeatedOption(args, "ids");
+  const ids =
+    rawIds.length > 0
+      ? rawIds.flatMap((entry) => entry.split(/[\s,]+/).filter(Boolean))
+      : undefined;
+  const rest = args.positionals.slice(2);
+  const id = stringOption(args, "id");
+  const url = stringOption(args, "url");
+  const type = stringOption(args, "type");
+  const dbName = stringOption(args, "db-name");
+  const checkTypeAndDb = () => {
+    for (const value of [type, dbName])
+      if (value !== undefined && !value.trim())
+        throw new CliInputError("База и тип объекта должны быть непустыми строками.");
+  };
+  const validateIds = (list: readonly string[]) => {
+    if (list.length === 0) throw new CliInputError("Нужен хотя бы один ID объекта.");
+    if (list.length > 100)
+      throw new CliInputError("За один вызов можно указать не больше 100 объектов.");
+    for (const given of list)
+      assertObjectId(given, "Объект задают [ТИП] ID [ID …], --id ID, --ids ID,ID или --url АДРЕС.");
+  };
+  if (ids !== undefined) {
+    if (rest.length > 0 || id !== undefined || url !== undefined)
+      throw new CliInputError("--ids задаётся без [ТИП] ID, --id и --url.");
+    checkTypeAndDb();
+    validateIds(ids);
+    return { ids, ...optional("type", type), ...optional("dbName", dbName) };
+  }
+  if (rest.length >= 2 && !(rest.length === 2 && IDENTIFIER_RE.test(rest[0]!))) {
+    if (id !== undefined || url !== undefined)
+      throw new CliInputError("Объект задан и аргументом, и через --id или --url.");
+    checkTypeAndDb();
+    const hasPosType = IDENTIFIER_RE.test(rest[0]!);
+    const posType = hasPosType ? rest[0]! : undefined;
+    const posIds = hasPosType ? rest.slice(1) : rest;
+    if (posType !== undefined && type !== undefined)
+      throw new CliInputError("Тип задан и аргументом, и в --type.");
+    validateIds(posIds);
+    return {
+      ids: posIds,
+      ...optional("type", posType ?? type),
+      ...optional("dbName", dbName),
+    };
+  }
+  return objectTarget(args);
+}
+
 async function objectCommand(
   args: CliArguments,
   io: CliIo,
@@ -392,56 +443,12 @@ async function objectCommand(
         data,
         ...optional("formUrl", stringOption(args, "form-url")),
         ...optional("dbName", stringOption(args, "db-name")),
+        ...(args.options.preview ? { preview: true } : {}),
       },
     };
   }
   if (action === "get") {
-    const ids = listOption(args, "ids");
-    const rest = args.positionals.slice(2);
-    const id = stringOption(args, "id");
-    const url = stringOption(args, "url");
-    const type = stringOption(args, "type");
-    const dbName = stringOption(args, "db-name");
-    const checkTypeAndDb = () => {
-      for (const value of [type, dbName])
-        if (value !== undefined && !value.trim())
-          throw new CliInputError("База и тип объекта должны быть непустыми строками.");
-    };
-    const validateIds = (list: readonly string[]) => {
-      if (list.length === 0) throw new CliInputError("Нужен хотя бы один ID объекта.");
-      if (list.length > 100)
-        throw new CliInputError("За один вызов можно запросить не больше 100 объектов.");
-      for (const given of list)
-        assertObjectId(
-          given,
-          "Объект задают [ТИП] ID [ID …], --id ID, --ids ID,ID или --url АДРЕС.",
-        );
-    };
-    let target: Record<string, unknown>;
-    if (ids !== undefined) {
-      if (rest.length > 0 || id !== undefined || url !== undefined)
-        throw new CliInputError("--ids задаётся без [ТИП] ID, --id и --url.");
-      checkTypeAndDb();
-      validateIds(ids);
-      target = { ids, ...optional("type", type), ...optional("dbName", dbName) };
-    } else if (rest.length >= 2 && !(rest.length === 2 && IDENTIFIER_RE.test(rest[0]!))) {
-      if (id !== undefined || url !== undefined)
-        throw new CliInputError("Объект задан и аргументом, и через --id или --url.");
-      checkTypeAndDb();
-      const hasPosType = IDENTIFIER_RE.test(rest[0]!);
-      const posType = hasPosType ? rest[0]! : undefined;
-      const posIds = hasPosType ? rest.slice(1) : rest;
-      if (posType !== undefined && type !== undefined)
-        throw new CliInputError("Тип задан и аргументом, и в --type.");
-      validateIds(posIds);
-      target = {
-        ids: posIds,
-        ...optional("type", posType ?? type),
-        ...optional("dbName", dbName),
-      };
-    } else {
-      target = objectTarget(args);
-    }
+    const target = objectTargetOrMany(args);
     return {
       operationId: "objects.get",
       args: { ...target, ...optional("fields", listOption(args, "fields")) },
@@ -450,18 +457,34 @@ async function objectCommand(
   if (action === "patch") {
     const target = objectTarget(args);
     const flagOps = parsePatchFlags(orderedOptions(args, ["set", "set-json", "remove"]));
+    const setFileFlags = repeatedOption(args, "set-file");
+    const flagPatchFiles = setFileFlags.length > 0 ? parseSetFileFlags(setFileFlags) : undefined;
     const hasInput = hasInputSource(args);
     const resave = args.options.resave === true;
-    if (!hasInput && flagOps.length === 0 && !resave)
+    if (!hasInput && flagOps.length === 0 && !flagPatchFiles && !resave)
       throw new CliInputError(
-        "Для команды нужен JSON через --input-file, --stdin или --args, либо флаги --set, --set-json или --remove.",
+        "Для команды нужен JSON через --input-file, --stdin или --args, либо флаги --set, --set-json, --set-file или --remove.",
       );
     const base = hasInput ? await inputJson(args, io) : undefined;
+    const merged = mergePatchInput(base, flagOps, resave);
+    let patchFiles = merged.patchFiles as Record<string, unknown> | undefined;
+    if (flagPatchFiles !== undefined) {
+      if (patchFiles !== undefined) {
+        const dup = Object.keys(flagPatchFiles).find((key) => Object.hasOwn(patchFiles!, key));
+        if (dup !== undefined)
+          throw new CliInputError(`Путь «${dup}» задан и в patchFiles ввода, и в --set-file.`);
+        patchFiles = Object.fromEntries([
+          ...Object.entries(patchFiles),
+          ...Object.entries(flagPatchFiles),
+        ]);
+      } else patchFiles = flagPatchFiles;
+    }
     return {
       operationId: "objects.patch",
       args: {
         ...target,
-        ...mergePatchInput(base, flagOps, resave),
+        ...merged,
+        ...(patchFiles === undefined ? {} : { patchFiles }),
         ...optional("expectedFingerprint", stringOption(args, "expected-fingerprint")),
         ...(args.options.preview ? { preview: true } : {}),
         ...(resave ? { resave: true } : {}),
@@ -470,7 +493,7 @@ async function objectCommand(
   }
   if (action === "edit") throw new CliInputError("object edit выполняется интерактивно через CLI.");
   // Осталась delete: вложенную команду проверил requireCommand.
-  const target = objectTarget(args);
+  const target = objectTargetOrMany(args);
   const permanent = args.options.permanent === true;
   const interactive = options?.interactive === true;
   if (!permanent && !interactive)
@@ -883,7 +906,7 @@ function agentCommand(args: CliArguments): Invocation {
     const roleUID = stringOption(args, "role");
     if (roleUID !== undefined && !AGENT_ROLE_UID_RE.test(roleUID)) {
       throw new CliInputError(
-        "--role должен быть непустым идентификатором роли сервера без пробелов (до 128 знаков).",
+        "--role должен быть идентификатором роли сервера без пробелов и управляющих символов (до 128 знаков; пустое значение --role= допустимо на одиночном сервере).",
       );
     }
     return {

@@ -5,7 +5,8 @@ import { commandInvocation, runCli } from "../src/cli/run.js";
 import type { CliDependencies, CliIo, RuntimePort } from "../src/cli/types.js";
 import type { ConnectionConfig, OperationDefinition, OperationResult } from "../src/contracts.js";
 import { HcmError } from "../src/errors.js";
-import { permissionHint } from "../src/config.js";
+import { loadConfigWithDefaults, permissionHint } from "../src/config.js";
+import { pathToFileURL } from "node:url";
 import { describeHcmOperation, listHcmOperations } from "../src/catalog.js";
 import { discoverOperations, operationHelp } from "../src/operation-help.js";
 import { cliHelp } from "../src/cli/help.js";
@@ -2916,4 +2917,160 @@ test("краевые случаи коротких флагов: поглоще�
   const boolBefore = parseArguments(["-f", "logs", "tail", "xhttp"], mixedRegistry);
   assert.deepEqual(boolBefore.positionals, ["logs", "tail", "xhttp"]);
   assert.equal(boolBefore.options.follow, true);
+});
+
+test("wtctl sdk path, version --json, глобальные --output-limit-bytes/--timeout-ms и подсказки справки", async () => {
+  const sdkPath = resolve("dist", "index.js");
+  const sdkUrl = pathToFileURL(sdkPath).href;
+  const local = { node: process.execPath, script: resolve("dist", "cli", "bin.js"), sdk: sdkUrl };
+  const runLocal = async (argv: string[], stdoutIsTTY = false) => {
+    const f = fixture();
+    const code = await runCli(
+      argv,
+      { ...f.io, stdoutIsTTY, color: false },
+      { ...f.dependencies, local },
+    );
+    assert.equal(f.state.loads + f.state.calls.length, 0, argv.join(" "));
+    return { code, stdout: f.state.stdout, stderr: f.state.stderr };
+  };
+
+  assert.equal((await runLocal(["sdk", "path", "--format", "raw"])).stdout, `${sdkPath}\n`);
+  const sdkData = JSON.parse((await runLocal(["sdk", "path", "--json"])).stdout).data;
+  assert.equal(sdkData.path, sdkPath);
+  assert.equal(sdkData.url, sdkUrl);
+  assert.match((await runLocal(["sdk", "path"], true)).stdout, /Путь:/);
+  assert.deepEqual(JSON.parse((await runLocal(["version", "--json"])).stdout).data.sdk, {
+    path: sdkPath,
+    url: sdkUrl,
+  });
+  for (const bad of [
+    ["sdk"],
+    ["sdk", "x"],
+    ["sdk", "path", "--format", "csv"],
+    ["sdk", "path", "--password-stdin"],
+  ])
+    assert.equal((await runLocal(bad)).code, 2, bad.join(" "));
+  const noSdk = fixture();
+  assert.equal(await runCli(["sdk", "path", "--json"], noSdk.io, noSdk.dependencies), 1);
+  assert.equal(JSON.parse(noSdk.state.stderr).error.code, "SDK_NOT_FOUND");
+
+  // Глобальные --output-limit-bytes и --timeout-ms перекрывают конфиг и env; границы проверяются с кодом 2.
+  const dir = await mkdtemp(join(tmpdir(), "wtctl-cli-limits-"));
+  const prevLimit = process.env.WTCTL_OUTPUT_LIMIT_BYTES;
+  const prevTimeout = process.env.WTCTL_TIMEOUT_MS;
+  try {
+    const cfgPath = join(dir, "connections.json");
+    await writeFile(
+      cfgPath,
+      JSON.stringify({
+        defaultConnection: "dev",
+        connections: {
+          dev: { baseUrl: "http://example.invalid/", outputLimitBytes: 4096, timeoutMs: 5000 },
+        },
+      }),
+    );
+    process.env.WTCTL_OUTPUT_LIMIT_BYTES = "8192";
+    process.env.WTCTL_TIMEOUT_MS = "10000";
+    let loadedCfg: ConnectionConfig | undefined;
+    const f = fixture();
+    assert.equal(
+      await runCli(
+        [
+          "--config",
+          cfgPath,
+          "--output-limit-bytes",
+          "33554432",
+          "--timeout-ms",
+          "600000",
+          "status",
+        ],
+        f.io,
+        {
+          ...f.dependencies,
+          loadConfiguration: ({ defaultOutputLimitBytes, outputLimitBytes, timeoutMs, ...opts }) =>
+            loadConfigWithDefaults(
+              {
+                ...opts,
+                settings: {
+                  ...(outputLimitBytes ? { outputLimitBytes } : {}),
+                  ...(timeoutMs ? { timeoutMs } : {}),
+                },
+              },
+              defaultOutputLimitBytes ? { outputLimitBytes: defaultOutputLimitBytes } : undefined,
+            ),
+          createRuntime: (loaded) => {
+            loadedCfg = loaded;
+            return f.runtime;
+          },
+        },
+      ),
+      0,
+    );
+    assert.equal(loadedCfg?.outputLimitBytes, 32 * 1024 * 1024);
+    assert.equal(loadedCfg?.timeoutMs, 600_000);
+
+    for (const bad of [
+      ["--output-limit-bytes", "1023", "status"],
+      ["--output-limit-bytes", "33554433", "status"],
+      ["--timeout-ms", "0", "status"],
+      ["--timeout-ms", "600001", "status"],
+    ]) {
+      const bf = fixture();
+      assert.equal(await runCli(bad, bf.io, bf.dependencies), 2);
+      assert.equal(bf.state.loads, 0);
+    }
+
+    // Локальный --timeout-ms у ws heartbeat не перетирает глобальный timeoutMs подключения.
+    const ws = fixture();
+    let wsCfg: ConnectionConfig | undefined;
+    assert.equal(
+      await runCli(["ws", "heartbeat", "--timeout-ms", "500"], ws.io, {
+        ...ws.dependencies,
+        createRuntime: (loaded) => {
+          wsCfg = loaded;
+          return ws.runtime;
+        },
+      }),
+      0,
+    );
+    assert.equal(ws.state.calls[0]?.args.timeoutMs, 500);
+    assert.equal(wsCfg?.timeoutMs, config.timeoutMs);
+  } finally {
+    if (prevLimit === undefined) delete process.env.WTCTL_OUTPUT_LIMIT_BYTES;
+    else process.env.WTCTL_OUTPUT_LIMIT_BYTES = prevLimit;
+    if (prevTimeout === undefined) delete process.env.WTCTL_TIMEOUT_MS;
+    else process.env.WTCTL_TIMEOUT_MS = prevTimeout;
+    await rm(dir, { recursive: true, force: true });
+  }
+
+  // Подсказки и справка: wtctl script -> exec, переменные в --help, exec на Windows, schema и agent cancel --role.
+  for (const argv of [
+    ["script", "run"],
+    ["help", "script"],
+  ]) {
+    const sf = fixture();
+    assert.equal(await runCli(argv, sf.io, sf.dependencies), 2);
+    assert.match(JSON.parse(sf.state.stderr).error.hint ?? "", /Похожие: exec\./);
+  }
+  const helpOut = (await runLocal(["--help"])).stdout;
+  assert.match(helpOut, /WTCTL_URL.*WTCTL_USERNAME.*WTCTL_PASSWORD/);
+  assert.match(helpOut, /--output-limit-bytes.*--timeout-ms/s);
+  const execHelp = cliHelp("exec") as { usage: string[]; notes: string[] };
+  assert.match(execHelp.usage[0]!, /--input-file/);
+  assert.match(execHelp.usage[1]!, /--stdin/);
+  assert.ok(execHelp.notes.some((n) => /Windows.*wtctl\.cmd/.test(n)));
+  assert.match(
+    (cliHelp("schema") as { usage: string[] }).usage[0]!,
+    /wtctl schema \[ТИП\] \[--url АДРЕС\]/,
+  );
+  const roleRun = fixture();
+  assert.equal(
+    await runCli(
+      ["agent", "cancel", "3102754751613348050", "--role", "bad role"],
+      roleRun.io,
+      roleRun.dependencies,
+    ),
+    2,
+  );
+  assert.match(JSON.parse(roleRun.state.stderr).error.message, /--role=/);
 });
