@@ -1262,7 +1262,7 @@ test("подсказки SCRIPT_FAILED и SCRIPT_RESPONSE направляют �
       if (errorText.includes("Unknown object property: bad_field")) {
         assert.match(
           errorInFrontendTerms(result, "mcp").error?.hint ?? "",
-          /hcm_schema.*rpc\.list.*rpc\.describe/,
+          /hcm_schema.*hcm_api_read \(rpc\.list\).*hcm_api_read \(rpc\.describe\)/,
         );
         assert.match(
           errorInFrontendTerms(result, "cli").error?.hint ?? "",

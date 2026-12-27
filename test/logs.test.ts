@@ -536,7 +536,7 @@ test("короткое имя типа лога выбирает свежий ф
     for (const bad of ["../x.log", "x.txt", "x-local://wtv/x.log", "   "]) {
       const inv = await client.readLog({ file: bad });
       assert.equal(inv.error?.code, "INVALID_LOG_FILE", bad);
-      assert.match(inv.error?.hint ?? "", /\.log.*xhttp.*logs\.list/, bad);
+      assert.match(inv.error?.hint ?? "", /\.log.*xhttp.*client\.listLogs/, bad);
     }
   } finally {
     await runtime.close();

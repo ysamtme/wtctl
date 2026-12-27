@@ -13,6 +13,8 @@ import { operationDefinition } from "../src/operations.js";
 import { WsHcmApiError } from "../src/protocol/error.js";
 import { LogReader, logKind, parseLogEvents, type LogGateway } from "../src/logs.js";
 import { HcmMcpTools } from "../src/mcp/server.js";
+import * as sdkExports from "../src/index.js";
+import { HcmClient } from "../src/sdk.js";
 import { escapeXml, findXmlNode, parseXml } from "../src/protocol/xml.js";
 import { ResultStore } from "../src/results.js";
 import { HcmRuntime } from "../src/runtime.js";
@@ -453,13 +455,39 @@ test("несколько объектов читаются одним вызов
   for (const args of [{ id: "1", ids: ["2"] }, { ids: [] }, { ids: [2] }])
     assert.equal((await f.runtime.call("objects.get", args)).error?.code, "INVALID_ARGUMENT");
   await f.runtime.close();
+
+  // Голый HTTP 500 по одному отсутствующему объекту тоже ложится в элемент и не обрывает пакет.
+  let httpLoads = 0;
+  const h = shapedRuntime();
+  h.server.on("native.lds.loadDoc", () => {
+    if (++httpLoads === 2)
+      throw new WsHcmApiError("http", "Internal Server Error", { status: 500 });
+    return { kind: "binary", bytes: Buffer.from("<group><id>1</id><name>G</name></group>") };
+  });
+  const withHttp500 = (
+    await h.runtime.call("objects.get", { ids: ["1", "2", "1"], fields: ["name"] })
+  ).data as Record<string, any>;
+  assert.deepEqual([withHttp500.total, withHttp500.failed], [3, 1]);
+  assert.deepEqual(
+    withHttp500.items.map((item: Record<string, any>) => item.data?.name ?? item.error.code),
+    ["G", "PLATFORM_HTTP", "G"],
+  );
+  assert.equal(withHttp500.items[1].id, "2");
+  await h.runtime.close();
 });
 
 test("сервер, который не отвечает или отказывает во входе, обрывает чтение нескольких объектов ошибкой вызова", async () => {
-  for (const kind of ["http", "auth"] as const) {
+  for (const [kind, status] of [
+    ["http", undefined],
+    ["http", 502],
+    ["http", 503],
+    ["http", 504],
+    ["auth", 401],
+    ["permission", 403],
+  ] as const) {
     const f = shapedRuntime();
     f.server.on("native.lds.loadDoc", () => {
-      throw new WsHcmApiError(kind, "нет связи");
+      throw new WsHcmApiError(kind, "нет связи", status === undefined ? {} : { status });
     });
     const many = await f.runtime.call("objects.get", { ids: ["1", "2"], fields: ["name"] });
     assert.equal(many.ok, false);
@@ -607,7 +635,7 @@ test("пакет с записью и выполнением кода требу
   await runtime.close();
 });
 
-test("ошибка называет инструмент MCP или команду CLI, а не ID операции", async () => {
+test("ошибка называет инструмент MCP, команду CLI или метод SDK, а не ID операции", async () => {
   const failed: OperationResult = {
     ok: false,
     error: {
@@ -622,6 +650,11 @@ test("ошибка называет инструмент MCP или команд
     "wtctl types lists the types; wtctl logs follow shows the log; native.lds.xQuery stays.",
   );
   assert.equal(errorInFrontendTerms(failed, "cli").error?.message, "wtctl schema failed.");
+  assert.equal(
+    errorInFrontendTerms(failed, "sdk").error?.hint,
+    "client.types lists the types; client.followLog shows the log; native.lds.xQuery stays.",
+  );
+  assert.equal(errorInFrontendTerms(failed, "sdk").error?.message, "client.schema failed.");
   const runtime: RuntimePort = {
     listOperations: () => ({ operations: [], total: 0 }),
     describe: () => {
@@ -637,7 +670,7 @@ test("ошибка называет инструмент MCP или команд
     "hcm_types lists the types; hcm_logs_follow shows the log; native.lds.xQuery stays.",
   );
   assert.equal(answer.meta.operationId, "runtime.query");
-  const closing = (hint: string, frontend: "mcp" | "cli") =>
+  const closing = (hint: string, frontend: "mcp" | "cli" | "sdk") =>
     errorInFrontendTerms({ ...failed, error: { ...failed.error!, hint } }, frontend).error?.hint;
   assert.equal(
     closing("Каталоги и их типы объектов показывает schema.types.", "mcp"),
@@ -647,14 +680,22 @@ test("ошибка называет инструмент MCP или команд
     closing("См. schema.types.extra и schema.types.", "cli"),
     "См. schema.types.extra и wtctl types.",
   );
+  assert.equal(
+    closing("Аргументы операции описывает api.describe.", "sdk"),
+    "Аргументы операции описывает describeHcmOperation.",
+  );
   // Операции с собственной CLI-командой, но без отдельного MCP-инструмента.
   assert.equal(
-    closing("files.read, rpc.list, rpc.call, server.info, runtime.batch", "cli"),
-    "wtctl files read, wtctl rpc list, wtctl rpc, wtctl server info, wtctl run",
+    closing("files.read, files.list, rpc.list, rpc.call, server.info, runtime.batch", "cli"),
+    "wtctl files read, wtctl files list, wtctl rpc list, wtctl rpc, wtctl server info, wtctl run",
   );
   assert.equal(
-    closing("files.read, rpc.list, rpc.call, server.info, runtime.batch", "mcp"),
-    "files.read, rpc.list, rpc.call, server.info, runtime.batch",
+    closing("files.read, files.list, rpc.list, rpc.call, server.info, runtime.batch", "mcp"),
+    "hcm_api_read/write (files.read), hcm_api_execute (files.list), hcm_api_read (rpc.list), hcm_api_execute (rpc.call), hcm_api_read (server.info), hcm_api_read/write/execute (runtime.batch)",
+  );
+  assert.equal(
+    closing("files.read, files.list, rpc.list, rpc.call, server.info, runtime.batch", "sdk"),
+    "client.readFile, client.listFiles, client.listRpc, client.rpc, client.serverInfo, client.batch",
   );
 });
 
@@ -674,26 +715,60 @@ test("неизвестный ID и похожие на него показыва
   };
   assert.equal(errorInFrontendTerms(reworded, "cli").error?.hint, error.hint);
   assert.match(errorInFrontendTerms(unknown, "mcp").error!.hint!, /\.list\. .*hcm_api_list\.$/);
+  assert.match(
+    errorInFrontendTerms(unknown, "sdk").error!.hint!,
+    /\.list\. .*listHcmOperations\.$/,
+  );
   assert.equal(
     errorInFrontendTerms(own, "mcp").error?.hint,
     "api.list вызывается как hcm_api_list, а не по ID операции.",
   );
+  assert.equal(
+    errorInFrontendTerms(own, "sdk").error?.hint,
+    "api.list вызывается как listHcmOperations, а не по ID операции.",
+  );
 });
 
-test("каждая строка словаря имён входов называет операцию реестра, инструмент MCP-сервера и команду CLI", async () => {
+test("каждая строка словаря имён входов называет операцию реестра, инструмент MCP-сервера, команду CLI и метод SDK", async () => {
   const { runtime } = fakeRuntime();
   const tools = new Set(new HcmMcpTools(runtime).list().map((tool) => tool.name));
-  for (const [id, [tool, command]] of Object.entries(NAMES)) {
+  const sdkProto = HcmClient.prototype as unknown as Record<string, unknown>;
+  const sdkTop = sdkExports as unknown as Record<string, unknown>;
+  for (const [id, [tool, command, sdk]] of Object.entries(NAMES)) {
     // Эти две операции отвечают сами входы, в реестре их нет.
-    if (id !== "api.list" && id !== "api.describe")
-      assert.ok(operationDefinition(id), `${id}: нет в реестре`);
-    if (tool !== undefined)
+    const def = id === "api.list" || id === "api.describe" ? undefined : operationDefinition(id);
+    if (id !== "api.list" && id !== "api.describe") assert.ok(def, `${id}: нет в реестре`);
+    const indirect =
+      /^hcm_api_((?:read|write|execute)(?:\/(?:read|write|execute))*) \(([^)]+)\)$/.exec(tool);
+    if (indirect) {
+      assert.equal(indirect[2], id, `${id}: в скобках должно быть имя операции`);
+      const effects = indirect[1]!.split("/");
+      for (const eff of effects)
+        assert.ok(tools.has(`hcm_api_${eff}`), `${id}: MCP-сервер не знает hcm_api_${eff}`);
+      if (def && def.effect !== "unknown") {
+        assert.ok(
+          effects.includes(def.effect),
+          `${id}: инструмент ${tool} не соответствует классу ${def.effect}`,
+        );
+      }
+    } else {
       assert.ok(tools.has(tool), `${id}: MCP-сервер не знает инструмента ${tool}`);
+    }
     const usage = (cliHelp(command.split(" ")[1]).usage ?? []) as string[];
     assert.ok(
       usage.some((line) => line === command || line.startsWith(`${command} `)),
       `${id}: справка CLI не знает команды ${command}`,
     );
+    const sdkCall = /^client\.call\("([^"]+)"\)$/.exec(sdk);
+    if (sdkCall) {
+      assert.equal(sdkCall[1], id, `${id}: в client.call("…") должен быть ID операции`);
+      assert.equal(typeof sdkProto.call, "function");
+    } else if (sdk.startsWith("client.")) {
+      const method = sdk.slice("client.".length);
+      assert.equal(typeof sdkProto[method], "function", `${id}: HcmClient не знает метода ${sdk}`);
+    } else {
+      assert.equal(typeof sdkTop[sdk], "function", `${id}: пакет wtctl не экспортирует ${sdk}`);
+    }
   }
   await runtime.close();
 });

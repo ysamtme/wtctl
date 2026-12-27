@@ -1,48 +1,71 @@
 import { unknownOperationHint } from "./catalog.js";
 import type { OperationResult } from "./contracts.js";
+import { HcmError } from "./errors.js";
 
 // Тексты ошибок пишутся один раз, в runtime, с ID операций. Вызывающий MCP-сервер знает
-// инструменты, вызывающий команду — подкоманды: каждый интерфейс показывает свои имена.
-// undefined у MCP значит, что отдельного инструмента нет и операция вызывается по ID через hcm_api_*.
-export const NAMES: Readonly<Record<string, readonly [tool: string | undefined, command: string]>> =
-  {
-    "runtime.status": ["hcm_status", "wtctl status"],
-    "runtime.check": ["hcm_check", "wtctl check"],
-    "runtime.query": ["hcm_query", "wtctl query"],
-    "runtime.batch": [undefined, "wtctl run"],
-    "server.info": [undefined, "wtctl server info"],
-    "schema.types": ["hcm_types", "wtctl types"],
-    "schema.get": ["hcm_schema", "wtctl schema"],
-    "objects.get": ["hcm_object_get", "wtctl object get"],
-    "objects.create": ["hcm_object_create", "wtctl object create"],
-    "objects.patch": ["hcm_object_patch", "wtctl object patch"],
-    "objects.delete": ["hcm_object_delete", "wtctl object delete"],
-    "files.read": [undefined, "wtctl files read"],
-    "files.exists": [undefined, "wtctl files exists"],
-    "files.list": [undefined, "wtctl files list"],
-    "files.write": [undefined, "wtctl files write"],
-    "files.delete": [undefined, "wtctl files delete"],
-    "web.pages.uploadFile": [undefined, "wtctl files upload"],
-    "native.lds.loadDoc": [undefined, "wtctl doc get"],
-    "native.lds.putDoc": [undefined, "wtctl doc put"],
-    "native.lds.deleteDoc": [undefined, "wtctl doc delete"],
-    "rpc.list": [undefined, "wtctl rpc list"],
-    "rpc.describe": [undefined, "wtctl rpc describe"],
-    "rpc.call": [undefined, "wtctl rpc"],
-    "execute.script": ["hcm_script", "wtctl exec"],
-    "agents.run": [undefined, "wtctl agent run"],
-    "agents.status": [undefined, "wtctl agent status"],
-    "agents.cancel": [undefined, "wtctl agent cancel"],
-    "logs.list": ["hcm_logs_list", "wtctl logs list"],
-    "logs.read": ["hcm_logs_read", "wtctl logs read"],
-    "logs.search": ["hcm_logs_search", "wtctl logs search"],
-    "logs.follow": ["hcm_logs_follow", "wtctl logs follow"],
-    "results.read": ["hcm_result_read", "wtctl result read"],
-    "results.export": ["hcm_result_export", "wtctl result export"],
-    "web.websocket.heartbeat": [undefined, "wtctl ws heartbeat"],
-    "api.list": ["hcm_api_list", "wtctl api list"],
-    "api.describe": ["hcm_api_describe", "wtctl api describe"],
-  };
+// инструменты, вызывающий команду — подкоманды, вызывающий SDK — методы клиента и функции пакета:
+// каждый интерфейс показывает свои имена.
+// Операции без отдельного инструмента MCP называются с нужным hcm_api_* и своим ID.
+export const NAMES: Readonly<
+  Record<string, readonly [tool: string, command: string, sdk: string]>
+> = {
+  "runtime.status": ["hcm_status", "wtctl status", "client.status"],
+  "runtime.check": ["hcm_check", "wtctl check", "client.check"],
+  "runtime.query": ["hcm_query", "wtctl query", "client.query"],
+  "runtime.batch": ["hcm_api_read/write/execute (runtime.batch)", "wtctl run", "client.batch"],
+  "server.info": ["hcm_api_read (server.info)", "wtctl server info", "client.serverInfo"],
+  "schema.types": ["hcm_types", "wtctl types", "client.types"],
+  "schema.get": ["hcm_schema", "wtctl schema", "client.schema"],
+  "objects.get": ["hcm_object_get", "wtctl object get", "client.get"],
+  "objects.create": ["hcm_object_create", "wtctl object create", "client.create"],
+  "objects.patch": ["hcm_object_patch", "wtctl object patch", "client.patch"],
+  "objects.delete": ["hcm_object_delete", "wtctl object delete", "client.delete"],
+  "files.read": ["hcm_api_read/write (files.read)", "wtctl files read", "client.readFile"],
+  "files.exists": ["hcm_api_read (files.exists)", "wtctl files exists", "client.fileExists"],
+  "files.list": ["hcm_api_execute (files.list)", "wtctl files list", "client.listFiles"],
+  "files.write": ["hcm_api_write (files.write)", "wtctl files write", "client.writeFile"],
+  "files.delete": ["hcm_api_write (files.delete)", "wtctl files delete", "client.deleteFile"],
+  "web.pages.uploadFile": [
+    "hcm_api_write (web.pages.uploadFile)",
+    "wtctl files upload",
+    "client.uploadFile",
+  ],
+  "native.lds.loadDoc": [
+    "hcm_api_read (native.lds.loadDoc)",
+    "wtctl doc get",
+    'client.call("native.lds.loadDoc")',
+  ],
+  "native.lds.putDoc": [
+    "hcm_api_write (native.lds.putDoc)",
+    "wtctl doc put",
+    'client.call("native.lds.putDoc")',
+  ],
+  "native.lds.deleteDoc": [
+    "hcm_api_write (native.lds.deleteDoc)",
+    "wtctl doc delete",
+    'client.call("native.lds.deleteDoc")',
+  ],
+  "rpc.list": ["hcm_api_read (rpc.list)", "wtctl rpc list", "client.listRpc"],
+  "rpc.describe": ["hcm_api_read (rpc.describe)", "wtctl rpc describe", "client.describeRpc"],
+  "rpc.call": ["hcm_api_execute (rpc.call)", "wtctl rpc", "client.rpc"],
+  "execute.script": ["hcm_script", "wtctl exec", "client.execute"],
+  "agents.run": ["hcm_api_execute (agents.run)", "wtctl agent run", "client.runAgent"],
+  "agents.status": ["hcm_api_read (agents.status)", "wtctl agent status", "client.agentStatus"],
+  "agents.cancel": ["hcm_api_write (agents.cancel)", "wtctl agent cancel", "client.cancelAgent"],
+  "logs.list": ["hcm_logs_list", "wtctl logs list", "client.listLogs"],
+  "logs.read": ["hcm_logs_read", "wtctl logs read", "client.readLog"],
+  "logs.search": ["hcm_logs_search", "wtctl logs search", "client.searchLogs"],
+  "logs.follow": ["hcm_logs_follow", "wtctl logs follow", "client.followLog"],
+  "results.read": ["hcm_result_read", "wtctl result read", "client.readResult"],
+  "results.export": ["hcm_result_export", "wtctl result export", "client.exportResult"],
+  "web.websocket.heartbeat": [
+    "hcm_api_read (web.websocket.heartbeat)",
+    "wtctl ws heartbeat",
+    "client.heartbeat",
+  ],
+  "api.list": ["hcm_api_list", "wtctl api list", "listHcmOperations"],
+  "api.describe": ["hcm_api_describe", "wtctl api describe", "describeHcmOperation"],
+};
 // ID внутри длинного имени через точку не трогается; точка в конце предложения — не часть имени.
 const PATTERN = new RegExp(
   `(?<![\\w.])(?:${Object.keys(NAMES)
@@ -51,14 +74,57 @@ const PATTERN = new RegExp(
   "g",
 );
 
-export type Frontend = "mcp" | "cli";
+export type Frontend = "mcp" | "cli" | "sdk";
 
-function name(id: string, frontend: Frontend): string {
-  return Object.hasOwn(NAMES, id) ? (NAMES[id]?.[frontend === "mcp" ? 0 : 1] ?? id) : id;
+const FRONTEND_INDEX: Readonly<Record<Frontend, 0 | 1 | 2>> = { mcp: 0, cli: 1, sdk: 2 };
+
+export function frontendName(id: string, frontend: Frontend): string {
+  return Object.hasOwn(NAMES, id) ? (NAMES[id]?.[FRONTEND_INDEX[frontend]] ?? id) : id;
 }
 
 function renamed(text: string, frontend: Frontend): string {
-  return text.replace(PATTERN, (id) => name(id, frontend));
+  return text.replace(PATTERN, (id, offset: number, source: string) => {
+    const label = frontendName(id, frontend);
+    const prefix = label.indexOf(id);
+    if (
+      prefix > 0 &&
+      offset >= prefix &&
+      source.slice(offset - prefix, offset - prefix + label.length) === label
+    ) {
+      return id;
+    }
+    return label;
+  });
+}
+
+function renameErrorFields(
+  error: {
+    readonly code: string;
+    readonly message: string;
+    readonly hint?: string | undefined;
+    readonly details?: Readonly<Record<string, unknown>> | undefined;
+  },
+  frontend: Frontend,
+): { readonly message: string; readonly hint: string | undefined } {
+  const unknown = error.code === "UNKNOWN_OPERATION";
+  const asked = error.details?.operationId;
+  return {
+    message: unknown ? error.message : renamed(error.message, frontend),
+    hint:
+      error.hint === undefined
+        ? undefined
+        : unknown && typeof asked === "string"
+          ? unknownOperationHint(asked, (id) => frontendName(id, frontend))
+          : renamed(error.hint, frontend),
+  };
+}
+
+/** Тот же HcmError, где ID операций в сообщении и подсказке заменены именами вызывающего. */
+export function hcmErrorInFrontendTerms(error: HcmError, frontend: Frontend): HcmError {
+  const { message, hint } = renameErrorFields(error, frontend);
+  return message === error.message && hint === error.hint
+    ? error
+    : new HcmError(error.code, message, hint, error.details, error.mutationOutcome);
 }
 
 /** Тот же отказ, где ID операций в сообщении и подсказке заменены именами вызывающего. */
@@ -105,23 +171,9 @@ export function errorInFrontendTerms(result: OperationResult, frontend: Frontend
     };
   const error = result.error;
   if (!error) return result;
-  // Неизвестный ID показывается так, как его передали, а похожие на него — ID операций:
-  // подсказка строится заново по ID из details.
-  const unknown = error.code === "UNKNOWN_OPERATION";
-  const asked = error.details?.operationId;
+  const { message, hint } = renameErrorFields(error, frontend);
   return {
     ...result,
-    error: {
-      ...error,
-      message: unknown ? error.message : renamed(error.message, frontend),
-      ...(error.hint === undefined
-        ? {}
-        : {
-            hint:
-              unknown && typeof asked === "string"
-                ? unknownOperationHint(asked, (id) => name(id, frontend))
-                : renamed(error.hint, frontend),
-          }),
-    },
+    error: { ...error, message, ...(hint === undefined ? {} : { hint }) },
   };
 }

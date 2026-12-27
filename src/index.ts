@@ -8,13 +8,16 @@ export {
   withHcmClient,
   unwrap,
   getCleanupError,
+  describeHcmOperation,
+  toDecimalId,
+  toHexId,
   HcmOperationError,
   HcmStoredResultError,
   HcmCleanupError,
 } from "./sdk.js";
 export { HcmError } from "./errors.js";
 export { loadConfig, type ConfigOptions, type ConnectionSettings } from "./config.js";
-export { listHcmOperations, describeHcmOperation } from "./catalog.js";
+export { listHcmOperations } from "./catalog.js";
 export type {
   ConnectionConfig,
   JsonSchema,
@@ -36,14 +39,19 @@ export type {
   ClearedUploadChunksData,
   ClearUploadChunksInput,
   CreateInput,
+  DeleteManyInput,
   DeleteOptions,
   FilterCondition,
   FilterValue,
   GetManyData,
   GetManyInput,
   GetOptions,
+  HcmCallOptions,
   HcmData,
   HcmResult,
+  HcmScopeOptions,
+  LogSearchEventsInput,
+  MissingDeletedObjectData,
   ObjectData,
   ObjectTarget,
   PatchOperation,
@@ -98,7 +106,10 @@ export type {
   SchemaTypesResult,
 } from "./schema.js";
 export type {
+  BatchDeletedObjectError,
+  BatchDeletedObjectsData,
   CreatedObjectData,
+  CreatePreviewData,
   DeletedObjectData,
   PatchedObjectData,
   PatchPreviewData,
@@ -112,6 +123,7 @@ export type {
   AgentRunStatus,
   AgentStatusData,
   ScriptData,
+  ScriptJsonData,
 } from "./scripts.js";
 export type { ResultExportData, ResultExportInput } from "./results.js";
 export type {

@@ -52,6 +52,24 @@ loadConfig(options?: ConfigOptions): ConnectionConfig
 
 Типы: [ConfigOptions](#configoptions), [ConnectionConfig](#connectionconfig).
 
+### toDecimalId
+
+```ts
+toDecimalId(id: string): string
+```
+
+Переводит 64-битный ID объекта из 0x… или десятичной строки в каноническую десятичную запись.
+Некорректный ввод отклоняется с HcmError INVALID_ARGUMENT.
+
+### toHexId
+
+```ts
+toHexId(id: string): string
+```
+
+Переводит 64-битный ID объекта из десятичной строки или 0x… в каноническую запись 0x… из 16
+заглавных шестнадцатеричных цифр. Некорректный ввод отклоняется с HcmError INVALID_ARGUMENT.
+
 ### unwrap
 
 ```ts
@@ -72,13 +90,13 @@ data ответа любой операции; бросает так же, ка�
 ### withHcmClient
 
 ```ts
-withHcmClient<T>(config: ConnectionConfig, action: (client: HcmClient) => Promise<T>): Promise<T>
+withHcmClient<T>(config: ConnectionConfig, action: (client: HcmClient) => Promise<T>, options?: HcmScopeOptions<T>): Promise<T>
 ```
 
 Создаёт клиент по подключению, вызывает action и закрывает подключение — и после успеха, и после
 ошибки. Возвращает то, что вернул action. Права — те, что заданы в подключении.
 
-Типы: [ConnectionConfig](#connectionconfig), [HcmClient](#hcmclient).
+Типы: [ConnectionConfig](#connectionconfig), [HcmClient](#hcmclient), [HcmScopeOptions](#hcmscopeoptions).
 
 ## Клиент
 
@@ -119,211 +137,281 @@ client.describe(id: string): OperationDefinition
 #### client.call
 
 ```ts
-client.call<T = unknown>(id: string, args?: HcmData): Promise<HcmResult<T>>
+client.call<T = unknown>(id: string, args?: HcmData, options?: HcmCallOptions): Promise<HcmResult<T>>
 ```
 
 Любая операция по ID: call("native.lds.loadDoc", {url}). Аргументы — как в describe(id).
 Тип data задаёт параметр T; клиент его не проверяет.
 
+Типы: [HcmCallOptions](#hcmcalloptions).
+
 #### client.getMany
 
 ```ts
-client.getMany<T extends object = HcmData>(input: GetManyInput): Promise<HcmResult<GetManyData<T>>>
+client.getMany<T extends object = HcmData>(input: GetManyInput, options?: HcmCallOptions): Promise<HcmResult<GetManyData<T>>>
 ```
 
 Несколько объектов за один вызов, до 100; у непрочитанного объекта в его элементе стоит error.
 
-Типы: [GetManyInput](#getmanyinput), [GetManyData](#getmanydata).
+Типы: [GetManyInput](#getmanyinput), [HcmCallOptions](#hcmcalloptions), [GetManyData](#getmanydata).
 
 #### client.status
 
 ```ts
-client.status(): Promise<HcmResult<StatusData>>
+client.status(options?: HcmCallOptions): Promise<HcmResult<StatusData>>
 ```
 
 Связь с сервером: версия сервера, база данных (database), userId и права подключения. Ничего не меняет.
 
-Типы: [StatusData](#statusdata).
+Типы: [HcmCallOptions](#hcmcalloptions), [StatusData](#statusdata).
 
 #### client.check
 
 ```ts
-client.check(): Promise<HcmResult<CheckData>>
+client.check(options?: HcmCallOptions): Promise<HcmResult<CheckData>>
 ```
 
 Проверка подключения по шагам: вход, версия, запрос, документ, схема, библиотеки, логи, портал;
 при праве execute — ещё код на сервере. Запись не проверяется.
 
-Типы: [CheckData](#checkdata).
+Типы: [HcmCallOptions](#hcmcalloptions), [CheckData](#checkdata).
 
 #### client.serverInfo
 
 ```ts
-client.serverInfo(input?: ServerInfoInput): Promise<HcmResult<ServerInfoData>>
+client.serverInfo(input?: ServerInfoInput, options?: HcmCallOptions): Promise<HcmResult<ServerInfoData>>
 ```
 
 Сведения о сервере, которые он отдаёт админке при запуске: версия, ОС, база, папки.
 
-Типы: [ServerInfoInput](#serverinfoinput), [ServerInfoData](#serverinfodata).
+Типы: [ServerInfoInput](#serverinfoinput), [HcmCallOptions](#hcmcalloptions), [ServerInfoData](#serverinfodata).
 
 #### client.fileExists
 
 ```ts
-client.fileExists(input: FileExistsInput): Promise<HcmResult<FileExistsData>>
+client.fileExists(input: FileExistsInput, options?: HcmCallOptions): Promise<HcmResult<FileExistsData>>
 ```
 
 Есть ли файл или папка по адресу x-local://…; о содержимом и правах ответ ничего не говорит.
 
-Типы: [FileExistsInput](#fileexistsinput), [FileExistsData](#fileexistsdata).
+Типы: [FileExistsInput](#fileexistsinput), [HcmCallOptions](#hcmcalloptions), [FileExistsData](#fileexistsdata).
 
 #### client.readFile
 
 ```ts
-client.readFile(input: FileSaveInput): Promise<HcmResult<FileSaveData>>
+client.readFile(input: FileSaveInput, options?: HcmCallOptions): Promise<HcmResult<FileSaveData>>
 ```
 
 Сохраняет файл сервера на этот компьютер байт в байт, любого размера.
 
-Типы: [FileSaveInput](#filesaveinput), [FileSaveData](#filesavedata).
+Типы: [FileSaveInput](#filesaveinput), [HcmCallOptions](#hcmcalloptions), [FileSaveData](#filesavedata).
 
 ```ts
-client.readFile(input: FileReadInput): Promise<HcmResult<FileReadData>>
+client.readFile(input: FileReadInput, options?: HcmCallOptions): Promise<HcmResult<FileReadData>>
 ```
 
 Файл по адресу сервера: text, если это текст в UTF-8, иначе base64.
 
-Типы: [FileReadInput](#filereadinput), [FileReadData](#filereaddata).
+Типы: [FileReadInput](#filereadinput), [HcmCallOptions](#hcmcalloptions), [FileReadData](#filereaddata).
 
 ```ts
-client.readFile(input: FileSaveInput | FileReadInput): Promise<HcmResult<FileSaveData | FileReadData>>
+client.readFile(input: FileSaveInput | FileReadInput, options?: HcmCallOptions): Promise<HcmResult<FileSaveData | FileReadData>>
 ```
 
 Аргумент, собранный заранее как FileReadInput или FileSaveInput: ответ — FileReadData или FileSaveData.
 
-Типы: [FileSaveInput](#filesaveinput), [FileReadInput](#filereadinput), [FileSaveData](#filesavedata), [FileReadData](#filereaddata).
+Типы: [FileSaveInput](#filesaveinput), [FileReadInput](#filereadinput), [HcmCallOptions](#hcmcalloptions), [FileSaveData](#filesavedata), [FileReadData](#filereaddata).
 
 #### client.listFiles
 
 ```ts
-client.listFiles(input: FileListInput): Promise<HcmResult<FileListData>>
+client.listFiles(input: FileListInput, options?: HcmCallOptions): Promise<HcmResult<FileListData>>
 ```
 
 Один уровень папки сервера: файлы с размером и вложенные папки. Нужно право execute.
 
-Типы: [FileListInput](#filelistinput), [FileListData](#filelistdata).
+Типы: [FileListInput](#filelistinput), [HcmCallOptions](#hcmcalloptions), [FileListData](#filelistdata).
 
 #### client.writeFile
 
 ```ts
-client.writeFile(input: FileWriteInput): Promise<HcmResult<FileWriteData>>
+client.writeFile(input: FileWriteInput, options?: HcmCallOptions): Promise<HcmResult<FileWriteData>>
 ```
 
 Записывает файл по адресу x-local://… целиком из text, base64 или файла на диске (file) и сверяет
 записанное; папки сервер создаёт сам. Нужно право write, в папку кода (wt, wtv, custom…) — ещё
 execute.
 
-Типы: [FileWriteInput](#filewriteinput), [FileWriteData](#filewritedata).
+Типы: [FileWriteInput](#filewriteinput), [HcmCallOptions](#hcmcalloptions), [FileWriteData](#filewritedata).
 
 #### client.deleteFile
 
 ```ts
-client.deleteFile(input: FileDeleteInput): Promise<HcmResult<FileDeleteData>>
+client.deleteFile(input: FileDeleteInput, options?: HcmCallOptions): Promise<HcmResult<FileDeleteData>>
 ```
 
 Удаляет файл по адресу x-local://…. Нужно право write, в папке кода — ещё execute.
 
-Типы: [FileDeleteInput](#filedeleteinput), [FileDeleteData](#filedeletedata).
+Типы: [FileDeleteInput](#filedeleteinput), [HcmCallOptions](#hcmcalloptions), [FileDeleteData](#filedeletedata).
 
 #### client.query
 
 ```ts
-client.query<T = HcmData>(input: QueryInput): Promise<HcmResult<QueryData<T>>>
+client.query<T = HcmData>(input: QueryInput, options?: HcmCallOptions): Promise<HcmResult<QueryData<T>>>
 ```
 
 Одна страница поиска: в каталоге по условиям или запросом XQuery (ему нужно право execute).
 Дальше — startPosition: nextStartPosition; все страницы сразу перебирает queryRows.
 
-Типы: [QueryInput](#queryinput), [QueryData](#querydata).
+Типы: [QueryInput](#queryinput), [HcmCallOptions](#hcmcalloptions), [QueryData](#querydata).
 
 #### client.queryRows
 
 ```ts
-client.queryRows<T = HcmData>(input: QueryInput): AsyncGenerator<T, void, undefined>
+client.queryRows<T = HcmData>(input: QueryInput, options?: HcmCallOptions): AsyncGenerator<T, void, undefined>
 ```
 
 Строки каталога или запроса XQuery со всех страниц по порядку; страницы листает сам.
 Аргументы те же, что у query. Страницу, которая не поместилась в outputLimitBytes и
-сохранилась локально, дочитывает через readResult. Неполная страница (incomplete) —
+сохранилась локально, дочитывает через readAllResult. Неполная страница (incomplete) —
 ошибка QUERY_INCOMPLETE после её строк.
 
-Типы: [QueryInput](#queryinput).
+Типы: [QueryInput](#queryinput), [HcmCallOptions](#hcmcalloptions).
 
 #### client.get
 
 ```ts
-client.get<T extends object = HcmData>(input: ObjectTarget & GetOptions): Promise<HcmResult<ObjectData<T>>>
+client.get<T extends object = HcmData>(input: ObjectTarget & GetOptions, options?: HcmCallOptions): Promise<HcmResult<ObjectData<T>>>
 ```
 
 Документ объекта по id или url; fields — только эти поля верхнего уровня.
 
-Типы: [ObjectTarget](#objecttarget), [GetOptions](#getoptions), [ObjectData](#objectdata).
+Типы: [ObjectTarget](#objecttarget), [GetOptions](#getoptions), [HcmCallOptions](#hcmcalloptions), [ObjectData](#objectdata).
 
 #### client.create
 
 ```ts
-client.create(input: CreateInput<object>): Promise<HcmResult<CreatedObjectData>>
+client.create(input: CreateInput<object> & { readonly preview: true; }, options?: HcmCallOptions): Promise<HcmResult<CreatePreviewData>>
+```
+
+Предпросмотр создания: проверяет тип, поля, форму и базу без записи; право write не требуется.
+
+| Поле | Тип | Описание |
+| --- | --- | --- |
+| `input.preview` | `true` | Проверить без создания. |
+
+Типы: [CreateInput](#createinput), [HcmCallOptions](#hcmcalloptions), [CreatePreviewData](#createpreviewdata).
+
+```ts
+client.create(input: CreateInput<object> & { readonly preview?: false; }, options?: HcmCallOptions): Promise<HcmResult<CreatedObjectData>>
 ```
 
 Создаёт объект; ID выдаёт сервер, после записи объект перечитывается и сверяется. Нужно право
 write. Обработчики, которые админка выполняет при создании, не запускаются.
 
-Типы: [CreateInput](#createinput), [CreatedObjectData](#createdobjectdata).
+| Поле | Тип | Описание |
+| --- | --- | --- |
+| `input.preview?` | `false` | Создать объект (по умолчанию false). |
+
+Типы: [CreateInput](#createinput), [HcmCallOptions](#hcmcalloptions), [CreatedObjectData](#createdobjectdata).
+
+```ts
+client.create(input: CreateInput<object>, options?: HcmCallOptions): Promise<HcmResult<CreatePreviewData | CreatedObjectData>>
+```
+
+Создаёт объект или проверяет поля при preview:true (возвращает CreatePreviewData).
+
+Типы: [CreateInput](#createinput), [HcmCallOptions](#hcmcalloptions), [CreatePreviewData](#createpreviewdata), [CreatedObjectData](#createdobjectdata).
 
 #### client.patch
 
 ```ts
-client.patch(input: ObjectTarget & PatchOptions): Promise<HcmResult<PatchedObjectData | PatchPreviewData>>
+client.patch(input: ObjectTarget & PatchOptions & { readonly preview: true; }, options?: HcmCallOptions): Promise<HcmResult<PatchPreviewData>>
+```
+
+Предпросмотр правки полей объекта без записи на сервер; право write не требуется.
+
+| Поле | Тип | Описание |
+| --- | --- | --- |
+| `input.preview` | `true` | Показать изменения без записи. |
+
+Типы: [ObjectTarget](#objecttarget), [PatchOptions](#patchoptions), [HcmCallOptions](#hcmcalloptions), [PatchPreviewData](#patchpreviewdata).
+
+```ts
+client.patch(input: ObjectTarget & PatchOptions, options?: HcmCallOptions): Promise<HcmResult<PatchPreviewData | PatchedObjectData>>
 ```
 
 Меняет поля объекта, остальное содержимое документа сохраняется. Нужно право write.
 С preview:true или правкой без изменений ничего не записывает: ответ — PatchPreviewData.
 
-Типы: [ObjectTarget](#objecttarget), [PatchOptions](#patchoptions), [PatchedObjectData](#patchedobjectdata), [PatchPreviewData](#patchpreviewdata).
+Типы: [ObjectTarget](#objecttarget), [PatchOptions](#patchoptions), [HcmCallOptions](#hcmcalloptions), [PatchPreviewData](#patchpreviewdata), [PatchedObjectData](#patchedobjectdata).
 
 #### client.delete
 
 ```ts
-client.delete(input: ObjectTarget & DeleteOptions): Promise<HcmResult<DeletedObjectData>>
+client.delete(input: DeleteManyInput, options?: HcmCallOptions): Promise<HcmResult<BatchDeletedObjectsData>>
+```
+
+Пакетно удаляет до 100 объектов по ID безвозвратно (permanent:true, право write).
+
+Типы: [DeleteManyInput](#deletemanyinput), [HcmCallOptions](#hcmcalloptions), [BatchDeletedObjectsData](#batchdeletedobjectsdata).
+
+```ts
+client.delete(input: ObjectTarget & DeleteOptions & { readonly ignoreMissing: true; }, options?: HcmCallOptions): Promise<HcmResult<DeletedObjectData | MissingDeletedObjectData>>
+```
+
+Удаляет объект безвозвратно; с ignoreMissing:true отсутствие объекта до удаления возвращает MissingDeletedObjectData.
+
+| Поле | Тип | Описание |
+| --- | --- | --- |
+| `input.ignoreMissing` | `true` | Не считать ошибкой отсутствие объекта до удаления. |
+
+Типы: [ObjectTarget](#objecttarget), [DeleteOptions](#deleteoptions), [HcmCallOptions](#hcmcalloptions), [DeletedObjectData](#deletedobjectdata), [MissingDeletedObjectData](#missingdeletedobjectdata).
+
+```ts
+client.delete(input: ObjectTarget & DeleteOptions & { readonly ignoreMissing?: false; }, options?: HcmCallOptions): Promise<HcmResult<DeletedObjectData>>
 ```
 
 Удаляет документ объекта безвозвратно; нужны permanent:true и право write.
 
-Типы: [ObjectTarget](#objecttarget), [DeleteOptions](#deleteoptions), [DeletedObjectData](#deletedobjectdata).
+| Поле | Тип | Описание |
+| --- | --- | --- |
+| `input.ignoreMissing?` | `false` | Отказывать при отсутствии объекта (по умолчанию false). |
+
+Типы: [ObjectTarget](#objecttarget), [DeleteOptions](#deleteoptions), [HcmCallOptions](#hcmcalloptions), [DeletedObjectData](#deletedobjectdata).
+
+```ts
+client.delete(input: DeleteManyInput | (ObjectTarget & DeleteOptions), options?: HcmCallOptions): Promise<HcmResult<BatchDeletedObjectsData | DeletedObjectData | MissingDeletedObjectData>>
+```
+
+Удаляет один или несколько объектов безвозвратно; нужны permanent:true и право write.
+
+Типы: [DeleteManyInput](#deletemanyinput), [ObjectTarget](#objecttarget), [DeleteOptions](#deleteoptions), [HcmCallOptions](#hcmcalloptions), [BatchDeletedObjectsData](#batchdeletedobjectsdata), [DeletedObjectData](#deletedobjectdata), [MissingDeletedObjectData](#missingdeletedobjectdata).
 
 #### client.schema
 
 ```ts
-client.schema(input: SchemaInput): Promise<HcmResult<SchemaResult>>
+client.schema(input: SchemaInput, options?: HcmCallOptions): Promise<HcmResult<SchemaResult>>
 ```
 
 Поля типа объекта по странице: свои, унаследованные, настраиваемые и поля каталога.
 
-Типы: [SchemaInput](#schemainput), [SchemaResult](#schemaresult).
+Типы: [SchemaInput](#schemainput), [HcmCallOptions](#hcmcalloptions), [SchemaResult](#schemaresult).
 
 #### client.types
 
 ```ts
-client.types(input?: SchemaTypesInput): Promise<HcmResult<SchemaTypesResult>>
+client.types(input?: SchemaTypesInput, options?: HcmCallOptions): Promise<HcmResult<SchemaTypesResult>>
 ```
 
 Типы объектов сервера: тип, каталог, заголовок, число настраиваемых полей.
 
-Типы: [SchemaTypesInput](#schematypesinput), [SchemaTypesResult](#schematypesresult).
+Типы: [SchemaTypesInput](#schematypesinput), [HcmCallOptions](#hcmcalloptions), [SchemaTypesResult](#schematypesresult).
 
 #### client.rpc
 
 ```ts
-client.rpc(input: RpcInput & { readonly async: true; }): Promise<HcmResult<RpcAsyncData>>
+client.rpc(input: RpcInput & { readonly async: true; }, options?: HcmCallOptions): Promise<HcmResult<RpcAsyncData>>
 ```
 
 Запускает функцию библиотеки сервера фоновой задачей; в ответе TrackingID. Нужно право execute.
@@ -332,10 +420,10 @@ client.rpc(input: RpcInput & { readonly async: true; }): Promise<HcmResult<RpcAs
 | --- | --- | --- |
 | `input.async` | `true` | Запустить фоновой задачей. |
 
-Типы: [RpcInput](#rpcinput), [RpcAsyncData](#rpcasyncdata).
+Типы: [RpcInput](#rpcinput), [HcmCallOptions](#hcmcalloptions), [RpcAsyncData](#rpcasyncdata).
 
 ```ts
-client.rpc<T = unknown>(input: RpcInput & { readonly async?: false; }): Promise<HcmResult<RpcValueData<T>>>
+client.rpc<T = unknown>(input: RpcInput & { readonly async?: false; }, options?: HcmCallOptions): Promise<HcmResult<RpcValueData<T>>>
 ```
 
 Вызывает функцию библиотеки сервера синхронно; типизированное значение приходит в data.value (нетипизированный XML — сырым ответом сервера). Нужно право execute; функция может менять данные.
@@ -344,57 +432,92 @@ client.rpc<T = unknown>(input: RpcInput & { readonly async?: false; }): Promise<
 | --- | --- | --- |
 | `input.async?` | `false` | Выполнить синхронно (по умолчанию false). |
 
-Типы: [RpcInput](#rpcinput), [RpcValueData](#rpcvaluedata).
+Типы: [RpcInput](#rpcinput), [HcmCallOptions](#hcmcalloptions), [RpcValueData](#rpcvaluedata).
 
 ```ts
-client.rpc<T = unknown>(input: RpcInput): Promise<HcmResult<RpcAsyncData | RpcValueData<T>>>
+client.rpc<T = unknown>(input: RpcInput, options?: HcmCallOptions): Promise<HcmResult<RpcAsyncData | RpcValueData<T>>>
 ```
 
 Вызывает функцию библиотеки сервера синхронно или фоновой задачей по полю async. Нужно право execute.
 
-Типы: [RpcInput](#rpcinput), [RpcAsyncData](#rpcasyncdata), [RpcValueData](#rpcvaluedata).
+Типы: [RpcInput](#rpcinput), [HcmCallOptions](#hcmcalloptions), [RpcAsyncData](#rpcasyncdata), [RpcValueData](#rpcvaluedata).
 
 #### client.listRpc
 
 ```ts
-client.listRpc(input?: RpcCatalogFilter): Promise<HcmResult<RpcCatalogPage>>
+client.listRpc(input?: RpcCatalogFilter, options?: HcmCallOptions): Promise<HcmResult<RpcCatalogPage>>
 ```
 
 Функции библиотек сервера по странице: имя и параметры. Сами функции не вызываются.
 
-Типы: [RpcCatalogFilter](#rpccatalogfilter), [RpcCatalogPage](#rpccatalogpage).
+Типы: [RpcCatalogFilter](#rpccatalogfilter), [HcmCallOptions](#hcmcalloptions), [RpcCatalogPage](#rpccatalogpage).
 
 #### client.describeRpc
 
 ```ts
-client.describeRpc(targetId: string, options?: RpcDescribeOptions): Promise<HcmResult<RpcTargetDescription>>
+client.describeRpc(targetId: string, options?: RpcDescribeOptions, callOptions?: HcmCallOptions): Promise<HcmResult<RpcTargetDescription>>
 ```
 
 Параметры функции «библиотека.функция», с source:true — и её код. Функция не вызывается.
 
-Типы: [RpcDescribeOptions](#rpcdescribeoptions), [RpcTargetDescription](#rpctargetdescription).
+Типы: [RpcDescribeOptions](#rpcdescribeoptions), [HcmCallOptions](#hcmcalloptions), [RpcTargetDescription](#rpctargetdescription).
 
 #### client.execute
 
 ```ts
-client.execute<T = unknown>(code: string | { code: string; params?: object; }, params?: object): Promise<HcmResult<ScriptData<T>>>
+client.execute<T = unknown>(code: string, params?: object, options?: HcmCallOptions): Promise<HcmResult<ScriptData<T>>>
 ```
 
 Выполняет код SP-XML Script на сервере; нужно право execute, отката нет. Код присваивает
-массив переменной RESULT, params доступен в коде как PARAMS. Код и params можно передать
-и одним объектом {code, params}.
+массив переменной RESULT, params доступен в коде как PARAMS.
+
+Типы: [HcmCallOptions](#hcmcalloptions), [ScriptData](#scriptdata).
+
+```ts
+client.execute<T = unknown>(input: { code: string; params?: object; }, options?: HcmCallOptions): Promise<HcmResult<ScriptData<T>>>
+```
+
+Выполняет код SP-XML Script на сервере с аргументами одним объектом {code, params};
+нужно право execute, отката нет.
+
+| Поле | Тип | Описание |
+| --- | --- | --- |
+| `input.code` | `string` | Код SP-XML Script. |
+| `input.params?` | `object` | Параметры: в коде переменная PARAMS. |
+
+Типы: [HcmCallOptions](#hcmcalloptions), [ScriptData](#scriptdata).
+
+```ts
+client.execute<T = unknown>(code: string | { code: string; params?: object; }, paramsOrOptions?: object, options?: HcmCallOptions): Promise<HcmResult<ScriptData<T>>>
+```
+
+Выполняет код SP-XML Script на сервере: принимает строку или объект {code, params}.
 
 | Поле | Тип | Описание |
 | --- | --- | --- |
 | `code.code` | `string` | Код SP-XML Script. |
 | `code.params?` | `object` | Параметры: в коде переменная PARAMS. |
 
-Типы: [ScriptData](#scriptdata).
+Типы: [HcmCallOptions](#hcmcalloptions), [ScriptData](#scriptdata).
+
+#### client.executeJson
+
+```ts
+client.executeJson<T = unknown>(code: string, params?: object, options?: HcmCallOptions): Promise<HcmResult<ScriptJsonData<T>>>
+```
+
+Выполняет код SP-XML Script на сервере, кодируя RESULT на сервере через EncodeJson(RESULT),
+и разбирает JSON на клиенте с сохранением типов number, boolean и null (64-битные ID по-прежнему
+передавать строкой, например `doc.DocID + ''`, т.к. JSON.parse округляет целые больше 2^53−1).
+Проверяет ES6 до отправки и сохраняет точные номера строк кода пользователя в ошибках; если ответ
+больше outputLimitBytes, дочитывает его целиком. Нужно право execute, отката нет.
+
+Типы: [HcmCallOptions](#hcmcalloptions), [ScriptJsonData](#scriptjsondata).
 
 #### client.runAgent
 
 ```ts
-client.runAgent(input: RunAgentInput): Promise<HcmResult<AgentRunData>>
+client.runAgent(input: RunAgentInput, options?: HcmCallOptions): Promise<HcmResult<AgentRunData>>
 ```
 
 Запускает агента сервера в отдельном потоке и по умолчанию ждёт завершения (до waitTimeoutMs,
@@ -403,143 +526,165 @@ client.runAgent(input: RunAgentInput): Promise<HcmResult<AgentRunData>>
 AGENT_WAIT_TIMEOUT (mutationOutcome: confirmed), при сбое опроса — AGENT_STATUS_FAILED
 (confirmed). Ошибки кода агента сервера — только в логе xhttp.
 
-Типы: [RunAgentInput](#runagentinput), [AgentRunData](#agentrundata).
+Типы: [RunAgentInput](#runagentinput), [HcmCallOptions](#hcmcalloptions), [AgentRunData](#agentrundata).
 
 #### client.agentStatus
 
 ```ts
-client.agentStatus(input?: AgentStatusInput): Promise<HcmResult<AgentStatusData>>
+client.agentStatus(input?: AgentStatusInput, options?: HcmCallOptions): Promise<HcmResult<AgentStatusData>>
 ```
 
 Список текущих и недавно завершённых запусков агентов сервера; фильтруется по id, threadId,
 status и limit. С threadId и wait:true ждёт завершения запуска (при таймауте —
 AGENT_WAIT_TIMEOUT). Право execute не требуется.
 
-Типы: [AgentStatusInput](#agentstatusinput), [AgentStatusData](#agentstatusdata).
+Типы: [AgentStatusInput](#agentstatusinput), [HcmCallOptions](#hcmcalloptions), [AgentStatusData](#agentstatusdata).
 
 #### client.cancelAgent
 
 ```ts
-client.cancelAgent(input: CancelAgentInput): Promise<HcmResult<AgentCancelData>>
+client.cancelAgent(input: CancelAgentInput, options?: HcmCallOptions): Promise<HcmResult<AgentCancelData>>
 ```
 
 Останавливает выполняющегося агента сервера по threadId (roleUID определяется автоматически,
 если не задан; при отсутствии работающего потока — AGENT_NOT_RUNNING с not_sent). Нужно право
 write; уже сделанные изменения не откатываются.
 
-Типы: [CancelAgentInput](#cancelagentinput), [AgentCancelData](#agentcanceldata).
+Типы: [CancelAgentInput](#cancelagentinput), [HcmCallOptions](#hcmcalloptions), [AgentCancelData](#agentcanceldata).
 
 #### client.batch
 
 ```ts
-client.batch(input: BatchInput): Promise<HcmResult<BatchData>>
+client.batch(input: BatchInput, options?: HcmCallOptions): Promise<HcmResult<BatchData>>
 ```
 
 Несколько операций одним вызовом; права проверяются для каждого шага. Не транзакция:
 выполненные шаги не откатываются.
 
-Типы: [BatchInput](#batchinput), [BatchData](#batchdata).
+Типы: [BatchInput](#batchinput), [HcmCallOptions](#hcmcalloptions), [BatchData](#batchdata).
 
 #### client.readResult
 
 ```ts
-client.readResult<T = unknown>(input: ResultReadInput): Promise<HcmResult<ResultPage<T>>>
+client.readResult<T = unknown>(input: ResultReadInput, options?: HcmCallOptions): Promise<HcmResult<ResultPage<T>>>
 ```
 
 Страница сохранённого результата: список — по элементам, текст — по символам.
 
-Типы: [ResultReadInput](#resultreadinput), [ResultPage](#resultpage).
+Типы: [ResultReadInput](#resultreadinput), [HcmCallOptions](#hcmcalloptions), [ResultPage](#resultpage).
+
+#### client.readAllResult
+
+```ts
+client.readAllResult<T = unknown>(resultId: string, options?: HcmCallOptions): Promise<HcmResult<T>>
+```
+
+Дочитывает сохранённый результат целиком без ручного цикла readResult: список, текст или
+объект возвращаются в том же виде, в каком их отдала бы исходная операция без усечения.
+
+Типы: [HcmCallOptions](#hcmcalloptions).
 
 #### client.exportResult
 
 ```ts
-client.exportResult(input: ResultExportInput): Promise<HcmResult<ResultExportData>>
+client.exportResult(input: ResultExportInput, options?: HcmCallOptions): Promise<HcmResult<ResultExportData>>
 ```
 
 Записывает сохранённый результат целиком в файл на этом компьютере.
 
-Типы: [ResultExportInput](#resultexportinput), [ResultExportData](#resultexportdata).
+Типы: [ResultExportInput](#resultexportinput), [HcmCallOptions](#hcmcalloptions), [ResultExportData](#resultexportdata).
 
 #### client.uploadFile
 
 ```ts
-client.uploadFile(input: UploadFileInput): Promise<HcmResult<UploadedFileData>>
+client.uploadFile(input: UploadFileInput, options?: HcmCallOptions): Promise<HcmResult<UploadedFileData>>
 ```
 
 Загружает файл в папку загрузок сервера так же, как админка; нужно право write.
 
-Типы: [UploadFileInput](#uploadfileinput), [UploadedFileData](#uploadedfiledata).
+Типы: [UploadFileInput](#uploadfileinput), [HcmCallOptions](#hcmcalloptions), [UploadedFileData](#uploadedfiledata).
 
 #### client.uploadChunk
 
 ```ts
-client.uploadChunk(input: UploadChunkInput): Promise<HcmResult<UploadedChunkData>>
+client.uploadChunk(input: UploadChunkInput, options?: HcmCallOptions): Promise<HcmResult<UploadedChunkData>>
 ```
 
 Отправляет одну часть загрузки по частям; последняя часть собирает файл. Нужно право write.
 Перед последней частью загруженное проверить чтением; после ошибки на последней части не повторять.
 
-Типы: [UploadChunkInput](#uploadchunkinput), [UploadedChunkData](#uploadedchunkdata).
+Типы: [UploadChunkInput](#uploadchunkinput), [HcmCallOptions](#hcmcalloptions), [UploadedChunkData](#uploadedchunkdata).
 
 #### client.clearUploadChunks
 
 ```ts
-client.clearUploadChunks(input: ClearUploadChunksInput): Promise<HcmResult<ClearedUploadChunksData>>
+client.clearUploadChunks(input: ClearUploadChunksInput, options?: HcmCallOptions): Promise<HcmResult<ClearedUploadChunksData>>
 ```
 
 Просит сервер удалить части загрузки fileId; нужно право write. Удаление ответ не подтверждает.
 
-Типы: [ClearUploadChunksInput](#clearuploadchunksinput), [ClearedUploadChunksData](#cleareduploadchunksdata).
+Типы: [ClearUploadChunksInput](#clearuploadchunksinput), [HcmCallOptions](#hcmcalloptions), [ClearedUploadChunksData](#cleareduploadchunksdata).
 
 #### client.heartbeat
 
 ```ts
-client.heartbeat(input?: WebSocketHeartbeatInput): Promise<HcmResult<WebSocketHeartbeatData>>
+client.heartbeat(input?: WebSocketHeartbeatInput, options?: HcmCallOptions): Promise<HcmResult<WebSocketHeartbeatData>>
 ```
 
 Проверка WebSocket сервера: одно сообщение $hbt и ожидание $ok.
 
-Типы: [WebSocketHeartbeatInput](#websocketheartbeatinput), [WebSocketHeartbeatData](#websocketheartbeatdata).
+Типы: [WebSocketHeartbeatInput](#websocketheartbeatinput), [HcmCallOptions](#hcmcalloptions), [WebSocketHeartbeatData](#websocketheartbeatdata).
 
 #### client.listLogs
 
 ```ts
-client.listLogs(input?: LogListInput): Promise<HcmResult<LogFiles>>
+client.listLogs(input?: LogListInput, options?: HcmCallOptions): Promise<HcmResult<LogFiles>>
 ```
 
 Логи сервера, сначала свежие.
 
-Типы: [LogListInput](#loglistinput), [LogFiles](#logfiles).
+Типы: [LogListInput](#loglistinput), [HcmCallOptions](#hcmcalloptions), [LogFiles](#logfiles).
 
 #### client.readLog
 
 ```ts
-client.readLog(input: LogReadInput): Promise<HcmResult<LogText>>
+client.readLog(input: LogReadInput, options?: HcmCallOptions): Promise<HcmResult<LogText>>
 ```
 
 Текст лога: конец файла или весь файл.
 
-Типы: [LogReadInput](#logreadinput), [LogText](#logtext).
+Типы: [LogReadInput](#logreadinput), [HcmCallOptions](#hcmcalloptions), [LogText](#logtext).
 
 #### client.searchLogs
 
 ```ts
-client.searchLogs(input: LogSearchInput): Promise<HcmResult<LogMatches>>
+client.searchLogs(input: LogSearchInput, options?: HcmCallOptions): Promise<HcmResult<LogMatches>>
 ```
 
 События лога по тексту, уровню или потоку; многострочное событие приходит целиком.
 
-Типы: [LogSearchInput](#logsearchinput), [LogMatches](#logmatches).
+Типы: [LogSearchInput](#logsearchinput), [HcmCallOptions](#hcmcalloptions), [LogMatches](#logmatches).
+
+#### client.searchLogEvents
+
+```ts
+client.searchLogEvents(input: LogSearchEventsInput, options?: HcmCallOptions): AsyncGenerator<LogEntry, void, undefined>
+```
+
+События лога со всех страниц поиска по порядку; страницы листает сам (аналог queryRows).
+Принимает имя типа лога без .log, фиксирует файл и expectedFingerprint, повторяет LOG_READ_UNAVAILABLE.
+
+Типы: [LogSearchEventsInput](#logsearcheventsinput), [HcmCallOptions](#hcmcalloptions), [LogEntry](#logentry).
 
 #### client.followLog
 
 ```ts
-client.followLog(input: LogFollowInput): Promise<HcmResult<LogNews>>
+client.followLog(input: LogFollowInput, options?: HcmCallOptions): Promise<HcmResult<LogNews>>
 ```
 
 Новые события лога с прошлого вызова: cursor из прошлого ответа.
 
-Типы: [LogFollowInput](#logfollowinput), [LogNews](#lognews).
+Типы: [LogFollowInput](#logfollowinput), [HcmCallOptions](#hcmcalloptions), [LogNews](#lognews).
 
 #### client.close
 
@@ -552,13 +697,13 @@ client.close(): Promise<void>
 #### client.use
 
 ```ts
-client.use<T>(action: (client: HcmClient) => Promise<T>): Promise<T>
+client.use<T>(action: (client: HcmClient) => Promise<T>, options?: HcmScopeOptions<T>): Promise<T>
 ```
 
 Вызывает action с этим клиентом и закрывает подключение ровно один раз — и после успеха,
 и после ошибки. Как withHcmClient, но для уже созданного клиента.
 
-Типы: [HcmClient](#hcmclient).
+Типы: [HcmClient](#hcmclient), [HcmScopeOptions](#hcmscopeoptions).
 
 ## Ошибки
 
@@ -630,7 +775,7 @@ error ответа, как его вернула операция.
 
 | Поле | Тип | Описание |
 | --- | --- | --- |
-| `resultId` | `string` | ID сохранённого результата: его читают readResult и exportResult. |
+| `resultId` | `string` | ID сохранённого результата: его читают readAllResult, readResult и exportResult. |
 
 ## Типы
 
@@ -724,6 +869,29 @@ type AgentRunStatus = "running" | "finished" | "cancelled" | "unknown"
 | `requested` | `number` | Сколько шагов запрошено. |
 | `atomic` | `false` | Всегда false: это не транзакция, выполненные шаги не откатываются. |
 | `ok` | `boolean` | Все шаги выполнены без ошибок. |
+
+### BatchDeletedObjectError
+
+Ошибка удаления одного объекта в пакетном delete({ ids }).
+
+| Поле | Тип | Описание |
+| --- | --- | --- |
+| `id` | `string` | ID объекта, который не удалось удалить. |
+| `error` | `{…}` | Причина отказа. |
+| `error.code` | `string` | Код ошибки: PLATFORM_SOAP-FAULT, TYPE_MISMATCH, CATALOG_MISMATCH… |
+| `error.message` | `string` | Что случилось. |
+
+### BatchDeletedObjectsData
+
+Ответ пакетного delete({ ids }).
+
+| Поле | Тип | Описание |
+| --- | --- | --- |
+| `items` | `(DeletedObjectData \| BatchDeletedObjectError)[]` | Итог по каждому ID в порядке ids: DeletedObjectData или {id, error}. |
+| `total` | `number` | Сколько ID запрошено. |
+| `deleted` | `number` | Сколько объектов удалено. |
+| `failed` | `number` | Сколько объектов не удалено. |
+| `hint?` | `string` | Пояснение к неудавшимся элементам. |
 
 ### BatchInput
 
@@ -871,6 +1039,19 @@ CreateInput<T extends object = HcmData>
 | `data` | `T` | Поля нового объекта; id выдаёт сервер. |
 | `dbName?` | `string` | База сервера для объекта; по умолчанию основная база сервера (обычно wt_data). |
 | `formUrl?` | `string` | Адрес формы типа; по умолчанию — та, что сервер объявляет для типа, как в schema.get. |
+| `preview?` | `boolean` | Только проверить поля, форму и базу без выделения ID и записи; право write не требуется. |
+
+### CreatePreviewData
+
+Предпросмотр создания объекта: поля, форма и база проверены, объект не создан.
+
+| Поле | Тип | Описание |
+| --- | --- | --- |
+| `preview` | `true` | Запрошен предпросмотр: ничего не записано и ID не выделялся. |
+| `type` | `string` | Тип объекта. |
+| `formUrl` | `string` | Адрес формы типа. |
+| `dbName` | `string` | База сервера, в которую пойдёт запись. |
+| `serverFilled?` | `string[]` | Поля из data, которые сервер заполняет сам при сохранении: записанное значение он, скорее всего, заменит. |
 
 ### DeletedObjectData
 
@@ -884,6 +1065,18 @@ CreateInput<T extends object = HcmData>
 | `verification` | `"server" \| "catalog"` | Чем проверено удаление: server — ответом сервера, catalog — объекта больше нет в каталоге. |
 | `catalog?` | `string` | Каталог, по которому проверено удаление. |
 
+### DeleteManyInput
+
+Аргументы пакетного удаления delete({ ids, permanent: true }).
+
+| Поле | Тип | Описание |
+| --- | --- | --- |
+| `ids` | `readonly string[]` | ID объектов для удаления, от 1 до 100. |
+| `permanent` | `true` | Обязателен: удаление безвозвратное, корзины нет. |
+| `type?` | `string` | Ожидаемый тип объектов. |
+| `dbName?` | `string` | База сервера, если объекты лежат не в основной базе. |
+| `catalog?` | `string` | Каталог для проверки удаления; без него клиент выбирает каталог сам, если он у типа один. |
+
 ### DeleteOptions
 
 Аргументы delete помимо объекта.
@@ -892,6 +1085,7 @@ CreateInput<T extends object = HcmData>
 | --- | --- | --- |
 | `permanent` | `true` | Обязателен: удаление безвозвратное, корзины нет. |
 | `catalog?` | `string` | Каталог объекта для проверки наличия и исчезновения; без него клиент выбирает каталог сам, если он у типа один (иначе verification:"server"). |
+| `ignoreMissing?` | `boolean` | true — не считать ошибкой отсутствие объекта на сервере при чтении до удаления: вернуть MissingDeletedObjectData. |
 
 ### FileDeleteData
 
@@ -1068,6 +1262,14 @@ GetManyData<T extends object = HcmData>
 | --- | --- | --- |
 | `fields?` | `readonly string[]` | Поля верхнего уровня; без fields приходит весь документ. |
 
+### HcmCallOptions
+
+Дополнительные настройки одного вызова метода HcmClient.
+
+| Поле | Тип | Описание |
+| --- | --- | --- |
+| `signal?` | `AbortSignal` | Сигнал отмены: прерывает HTTP-запрос или серию запросов вызова. |
+
 ### HcmData
 
 Поля объекта или строки каталога: имя поля — значение.
@@ -1112,6 +1314,18 @@ HcmResult<T = unknown>
 | `data?` | `T \| StoredResultData` | Частичные данные, если операция успела их получить. |
 | `error` | `OperationError` | Код, текст и подсказка ошибки. |
 | `meta` | `ResultMeta` | Сведения о вызове. |
+
+### HcmScopeOptions
+
+Настройки области жизни клиента для withHcmClient и client.use.
+
+```ts
+HcmScopeOptions<T = unknown>
+```
+
+| Поле | Тип | Описание |
+| --- | --- | --- |
+| `onCleanupError?` | `(error: HcmError, value: T) => void \| Promise<void>` | Обработчик сбоя закрытия подключения после успешного выполнения action: вместо выброса HcmCleanupError вызывается этот обработчик, а withHcmClient / use возвращает value. Если сам action завершился ошибкой, пробрасывается исходная ошибка, а onCleanupError не вызывается. |
 
 ### JsonSchema
 
@@ -1236,6 +1450,25 @@ file-size-decreased — файл стал короче, ambiguous-overlap — п
 type LogResetReason = "overlap-not-found" | "file-size-decreased" | "ambiguous-overlap"
 ```
 
+### LogSearchEventsInput
+
+Аргументы searchLogEvents: фильтры поиска и повторы при временной недоступности файла лога.
+
+| Поле | Тип | Описание |
+| --- | --- | --- |
+| `maxRetries?` | `number` | Сколько раз повторить чтение страницы при LOG_READ_UNAVAILABLE (0–10, по умолчанию 3). |
+| `retryDelayMs?` | `number` | Задержка перед повтором при LOG_READ_UNAVAILABLE в миллисекундах (0–60000, по умолчанию 2000). |
+| `text?` | `string` | Часть текста события; регистр не важен. |
+| `level?` | `LogLevel` | Только события этого уровня. |
+| `context?` | `string` | Часть потока события — текста в квадратных скобках в начале сообщения. |
+| `offset?` | `number` | Сколько подходящих событий пропустить: nextOffset прошлой страницы. |
+| `limit?` | `number` | Событий на странице, 1–1000; по умолчанию 100. |
+| `newestFirst?` | `boolean` | Сначала новейшие совпадения; offset тогда считается с конца файла. |
+| `expectedFingerprint?` | `string` | fingerprint прошлой страницы: если файл изменился, ошибка LOG_CHANGED. |
+| `file` | `string` | Имя файла лога или короткое имя типа лога (например xhttp) из listLogs. |
+| `tailBytes?` | `number` | Сколько байт с конца файла читать; по умолчанию: у readLog — сколько помещается в ответ, у searchLogs и followLog — до 512 КБ. Вместе с full не задаётся. |
+| `full?` | `boolean` | Читать весь файл, а не конец. |
+
 ### LogSearchInput
 
 Аргументы searchLogs.
@@ -1264,6 +1497,17 @@ type LogResetReason = "overlap-not-found" | "file-size-decreased" | "ambiguous-o
 | `sizeBytes` | `number` | Размер файла в байтах. |
 | `tailOnly` | `boolean` | Текст — только конец длинного файла. Обрезка сохранённого ответа — это meta.truncated. |
 | `fingerprint` | `string` | Отпечаток прочитанного текста. |
+
+### MissingDeletedObjectData
+
+Ответ delete с ignoreMissing:true, когда объекта с таким ID или адресом на сервере нет.
+
+| Поле | Тип | Описание |
+| --- | --- | --- |
+| `missing` | `true` | Объект отсутствовал на сервере до удаления; запрос на удаление не отправлялся. |
+| `id?` | `string` | ID объекта из аргументов вызова, если он был указан. |
+| `url?` | `string` | Адрес документа из аргументов вызова, если он был указан. |
+| `mutationOutcome` | `"not_sent"` | Исход записи: запрос на удаление не отправлялся. |
 
 ### MutationOutcome
 
@@ -1449,11 +1693,12 @@ type OperationEffect = "read" | "write" | "execute" | "unknown"
 
 ### PatchOptions
 
-Что изменить в объекте: patch, remove или resave.
+Что изменить в объекте: patch, patchFiles, remove или resave.
 
 | Поле | Тип | Описание |
 | --- | --- | --- |
 | `patch?` | `HcmData \| readonly PatchOperation[]` | Что записать: {path: value} или список операций. |
+| `patchFiles?` | `Readonly<Record<string, string>>` | Локальные текстовые файлы UTF-8 для записи в строковые поля: {путь_поля: путь_к_файлу}. |
 | `remove?` | `readonly string[]` | Пути, которые удалить из документа. |
 | `expectedFingerprint?` | `string` | fingerprint из чтения: если объект с тех пор изменился, запись отклоняется с CONFLICT. |
 | `preview?` | `boolean` | Только показать изменения, ничего не записывая. |
@@ -1838,6 +2083,19 @@ ScriptData<T = unknown>
 | `notes?` | `readonly string[]` | Пояснения к результату (например, при потере значений String() или Date). |
 | `executionId` | `string` | Имя несохранённой коллекции, несшей код; оно попадает в строки лога сервера. |
 
+### ScriptJsonData
+
+Ответ executeJson.
+
+```ts
+ScriptJsonData<T = unknown>
+```
+
+| Поле | Тип | Описание |
+| --- | --- | --- |
+| `result` | `T` | Разобранное значение переменной RESULT с сохранением типов number, boolean и null. |
+| `executionId` | `string` | Имя несохранённой коллекции, несшей код; оно попадает в строки лога сервера. |
+
 ### ServerCatalogLimit
 
 Лицензионный предел числа объектов одного типа.
@@ -1909,7 +2167,7 @@ data ответа, который больше outputLimitBytes и сохран�
 | Поле | Тип | Описание |
 | --- | --- | --- |
 | `preview` | `unknown` | Начало данных. Это не все данные. |
-| `resultId` | `string` | ID сохранённого результата: его читают readResult и exportResult. |
+| `resultId` | `string` | ID сохранённого результата: его читают readAllResult, readResult и exportResult. |
 | `hint?` | `string` | Какие операции читают сохранённый ответ. |
 
 ### UploadChunkInput

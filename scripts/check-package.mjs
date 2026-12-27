@@ -206,6 +206,8 @@ try {
     "getCleanupError",
     "listHcmOperations",
     "loadConfig",
+    "toDecimalId",
+    "toHexId",
     "unwrap",
     "withHcmClient",
   ]);

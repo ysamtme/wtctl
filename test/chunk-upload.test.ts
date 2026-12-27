@@ -491,7 +491,7 @@ test("отказ политики загрузки на часть — UPLOAD_RE
       assert.equal(f.parts.length, 1);
       if (code === "UPLOAD_REFUSED") {
         assert.equal(result.error?.message, "Загрузка данного файла запрещена");
-        assert.match(result.error?.hint ?? "", /политики загрузки.*files\.write/);
+        assert.match(result.error?.hint ?? "", /политики загрузки.*client\.writeFile/);
       } else assert.equal(result.error?.details?.status, status);
     } finally {
       await client.close();
@@ -600,12 +600,28 @@ test("параметры части передают отмену вызываю
     timeoutMs: 1000,
     fetch: async (_input, init) => {
       posts++;
-      assert.equal(init?.signal?.aborted, true);
-      throw new DOMException("synthetic-private-abort-detail", "AbortError");
+      return await new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener(
+          "abort",
+          () => reject(new DOMException("synthetic-private-abort-detail", "AbortError")),
+          { once: true },
+        );
+        controller.abort();
+      });
     },
   });
   try {
-    controller.abort();
+    // Заранее сработавший сигнал не доходит до fetch и даёт requestSent:false.
+    await assert.rejects(
+      new WebPageApi(transport).uploadChunk(onePart(), { signal: AbortSignal.abort() }),
+      (error: unknown) =>
+        error instanceof WsHcmApiError &&
+        error.requestSent === false &&
+        /прерван/.test(error.message),
+    );
+    assert.equal(posts, 0);
+
+    // Отмена уже во время POST передаётся в fetch, даёт indeterminate и не повторяет отправку.
     await assert.rejects(
       new WebPageApi(transport).uploadChunk(onePart(), { signal: controller.signal }),
       (error: unknown) =>

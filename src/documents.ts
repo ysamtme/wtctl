@@ -296,6 +296,30 @@ function sameValue(
     ...(fieldPath ? { path: fieldPath } : {}),
   });
 }
+const isPlain = (v: unknown): v is Record<string, unknown> =>
+  v !== null && typeof v === "object" && !Array.isArray(v);
+const unwrapSingle = (v: unknown, other: unknown): unknown =>
+  Array.isArray(v) && v.length === 1 && !Array.isArray(other) ? v[0] : v;
+/** Эквивалентность значений в сводке diff: 1-элементный массив в XML равен одиночному элементу. */
+function sameBrief(left: unknown, right: unknown): boolean {
+  const l = unwrapSingle(left, right);
+  const r = unwrapSingle(right, left);
+  if (l === r) return true;
+  if (typeof l === "string" && (typeof r === "boolean" || typeof r === "number"))
+    return typeof r === "boolean" ? l === String(r) || l === (r ? "1" : "0") : l === String(r);
+  if (typeof r === "string" && (typeof l === "boolean" || typeof l === "number"))
+    return sameBrief(r, l);
+  if (Array.isArray(l) && Array.isArray(r))
+    return l.length === r.length && l.every((item, i) => sameBrief(item, r[i]));
+  if (isPlain(l) && isPlain(r)) {
+    const keys = Object.keys(l);
+    return (
+      keys.length === Object.keys(r).length &&
+      keys.every((k) => Object.hasOwn(r, k) && sameBrief(l[k], r[k]))
+    );
+  }
+  return false;
+}
 /** Запись изменения показывает скалярные значения и поля структуры; глубже — называет поля и считает списки. */
 function brief(value: unknown, nested = false): unknown {
   if (value === null || typeof value !== "object") return value;
@@ -307,6 +331,67 @@ function brief(value: unknown, nested = false): unknown {
   );
   return `{${keys.slice(0, 4).join(", ")}${keys.length > 4 ? ", …" : ""}}`;
 }
+/** Парная сводка before/after для заменённой структуры или списка: показывает изменившиеся поля и элементы. */
+function briefDiff(before: unknown, after: unknown, depth = 0): [unknown, unknown] {
+  if (depth >= 4) return [brief(before, true), brief(after, true)];
+  const b = unwrapSingle(before, after);
+  const a = unwrapSingle(after, before);
+  const diffEntries = (
+    rows: readonly (readonly [string, boolean, unknown, boolean, unknown])[],
+    limit: number,
+    nestedMissing: boolean,
+    init?: readonly [readonly [string, unknown][], readonly [string, unknown][]],
+  ): [Record<string, unknown>, Record<string, unknown>] | undefined => {
+    const bPairs: [string, unknown][] = init ? [...init[0]] : [];
+    const aPairs: [string, unknown][] = init ? [...init[1]] : [];
+    let shown = 0;
+    let omitted = 0;
+    for (const [label, inB, bv, inA, av] of rows) {
+      if (inB && inA && sameBrief(bv, av)) continue;
+      if (shown >= limit) {
+        omitted++;
+        continue;
+      }
+      shown++;
+      if (inB && inA) {
+        const [bd, ad] = briefDiff(bv, av, depth + 1);
+        bPairs.push([label, bd]);
+        aPairs.push([label, ad]);
+      } else if (inB) bPairs.push([label, brief(bv, nestedMissing)]);
+      else aPairs.push([label, brief(av, nestedMissing)]);
+    }
+    if (shown === 0 && bPairs.length === 0) return undefined;
+    if (omitted > 0) {
+      bPairs.push(["…", `+${omitted}`]);
+      aPairs.push(["…", `+${omitted}`]);
+    }
+    return [Object.fromEntries(bPairs), Object.fromEntries(aPairs)];
+  };
+  if (isPlain(b) && isPlain(a)) {
+    const rows = [...new Set([...Object.keys(b), ...Object.keys(a)])].map(
+      (k) => [k, Object.hasOwn(b, k), b[k], Object.hasOwn(a, k), a[k]] as const,
+    );
+    return diffEntries(rows, 10, depth > 0) ?? [brief(b, depth > 0), brief(a, depth > 0)];
+  }
+  if (Array.isArray(b) || Array.isArray(a)) {
+    const bArr = Array.isArray(b) ? b : b === "" ? [] : [b];
+    const aArr = Array.isArray(a) ? a : a === "" ? [] : [a];
+    if (bArr.length === 1 && aArr.length === 1) {
+      const [b0, a0] = briefDiff(bArr[0], aArr[0], depth + 1);
+      return [[b0], [a0]];
+    }
+    const init: readonly [readonly [string, unknown][], readonly [string, unknown][]] | undefined =
+      bArr.length === aArr.length
+        ? undefined
+        : [[["length", bArr.length]], [["length", aArr.length]]];
+    const rows = Array.from(
+      { length: Math.max(bArr.length, aArr.length) },
+      (_, i) => [`[${i}]`, i < bArr.length, bArr[i], i < aArr.length, aArr[i]] as const,
+    );
+    return diffEntries(rows, 5, false, init) ?? [brief(b, depth > 0), brief(a, depth > 0)];
+  }
+  return [brief(b, depth > 0), brief(a, depth > 0)];
+}
 /** @internal */
 export function patchSegments(path: string): RegExpExecArray[] {
   const parts = path.match(/[^.[\]]+(?:\[[^\]]*\])?/g) ?? [];
@@ -314,7 +399,12 @@ export function patchSegments(path: string): RegExpExecArray[] {
     /^([A-Za-z_][A-Za-z0-9_:-]*)(?:\[(?:(\d+)|([A-Za-z_][A-Za-z0-9_:-]*)=([^\]]*))\])?$/.exec(part),
   );
   if (parts.join(".") !== path || matches.some((match) => match === null))
-    throw new HcmError("INVALID_PATCH_PATH", "Путь к полю записан неверно.", undefined, { path });
+    throw new HcmError(
+      "INVALID_PATCH_PATH",
+      "Путь к полю записан неверно.",
+      "Примеры пути: field, elem[0].field, list.item[code=abc].name (ключ и значение без внешних кавычек).",
+      { path },
+    );
   return matches as RegExpExecArray[];
 }
 
@@ -598,11 +688,19 @@ export class XmlDocument {
             parent.push(...replacement);
           }
         }
+        const diff =
+          stored !== undefined && operation.op === "set"
+            ? briefDiff(stored, operation.value)
+            : undefined;
         changes.push({
           op: operation.op,
           path,
-          ...(stored === undefined ? {} : { before: brief(stored) }),
-          ...(operation.op === "set" ? { after: brief(operation.value) } : {}),
+          ...(diff
+            ? { before: diff[0], after: diff[1] }
+            : {
+                ...(stored === undefined ? {} : { before: brief(stored) }),
+                ...(operation.op === "set" ? { after: brief(operation.value) } : {}),
+              }),
         });
         if (operation.op === "set") written.push({ path, value: operation.value });
       }

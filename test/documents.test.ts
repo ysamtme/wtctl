@@ -553,3 +553,133 @@ test("проверочное чтение, noop и serverChanged допуска�
     await runtime.close();
   }
 });
+
+test("сверка bool:false с учётом DEFAULT, подсказка INVALID_PATCH_PATH и парный diff структур/списков", async () => {
+  for (const fields of [
+    [{ path: "flag", type: "bool" }],
+    [{ path: "flag", type: "bool", default: "false" }],
+  ]) {
+    for (const v of [false, "false", "0", 0]) {
+      verifyFields({ flag: v }, {}, fields);
+      verifyFields({ flag: v }, { flag: "" }, fields);
+    }
+    assert.throws(() => verifyFields({ flag: true }, {}, fields), { code: "READ_BACK_MISMATCH" });
+    assert.throws(() => verifyFields({ flag: false }, { flag: "1" }, fields), {
+      code: "READ_BACK_MISMATCH",
+    });
+  }
+  for (const fields of [
+    [{ path: "flag", type: "bool", default: "true" }],
+    [{ path: "flag", type: "bool", default: "1" }],
+  ]) {
+    assert.throws(() => verifyFields({ flag: false }, {}, fields), { code: "READ_BACK_MISMATCH" });
+    verifyFields({ flag: false }, { flag: "0" }, fields);
+  }
+
+  let storedXml = "";
+  let omitDefaultTrue = false;
+  const { runtime } = fakeRuntime(
+    {
+      "native.spxml2.getAppInfo": {
+        default_db_name: "wt_data",
+        databases: [{ id: "wt_data", catalogs: [{ id: "flags", object_type: "flag_doc" }] }],
+      },
+      "native.spxml2.getForm":
+        '<SPXML-FORM><flag_doc><id TYPE="integer"/><active TYPE="bool" DEFAULT="false"/><plain TYPE="bool"/><enabled TYPE="bool" DEFAULT="true"/></flag_doc></SPXML-FORM>',
+      "native.lds.getNewObjectId": { ObjectID: "100" },
+      "native.lds.putDoc": (args) => {
+        const p = XmlDocument.parse(String(args.data)).snapshot().data;
+        const body = [
+          `<id>${String(p.id)}</id>`,
+          ...(p.active === "true" || p.active === "1" ? ["<active>1</active>"] : []),
+          ...(p.plain === "true" || p.plain === "1" ? ["<plain>1</plain>"] : []),
+          ...(!omitDefaultTrue && p.enabled !== undefined
+            ? [`<enabled>${String(p.enabled)}</enabled>`]
+            : []),
+        ].join("");
+        storedXml = `<flag_doc>${body}</flag_doc>`;
+        return { PutDocResult: "true" };
+      },
+      "native.lds.loadDoc": () => ({
+        kind: "binary",
+        bytes: new TextEncoder().encode(storedXml),
+        contentType: "text/xml",
+      }),
+    },
+    { permissions: { write: true, execute: false } },
+  );
+  try {
+    const created = await runtime.call("objects.create", {
+      type: "flag_doc",
+      data: { active: false, plain: false, enabled: true },
+    });
+    assert.equal(created.ok, true);
+    const id = (created.data as { id: string }).id;
+    assert.equal((await runtime.call("objects.patch", { id, patch: { active: true } })).ok, true);
+    assert.equal((await runtime.call("objects.patch", { id, patch: { active: false } })).ok, true);
+    omitDefaultTrue = true;
+    assert.equal(
+      (await runtime.call("objects.patch", { id, patch: { enabled: false } })).error?.code,
+      "READ_BACK_MISMATCH",
+    );
+  } finally {
+    await runtime.close();
+  }
+
+  // INVALID_PATCH_PATH даёт примеры синтаксиса пути.
+  assert.throws(
+    () =>
+      XmlDocument.parse("<sample><id>1</id></sample>").patch({
+        'list.item["code"="abc"].name': "x",
+      }),
+    (e: any) =>
+      e.code === "INVALID_PATCH_PATH" &&
+      e.hint?.includes("elem[0].field") &&
+      e.hint?.includes("list.item[code=abc].name"),
+  );
+
+  // Парная сводка diff показывает изменённые вложенные поля и элементы списка.
+  assert.deepEqual(
+    XmlDocument.parse("<sample><items><item><a>1</a><b>2</b></item></items></sample>").patch({
+      items: { item: [{ a: "1", b: "3" }] },
+    }).changes,
+    [{ op: "set", path: "items", before: { item: { b: "2" } }, after: { item: { b: "3" } } }],
+  );
+  assert.deepEqual(
+    XmlDocument.parse(
+      "<sample><items><item><name>A</name><v>1</v></item><item><name>B</name><v>2</v></item></items></sample>",
+    ).patch({
+      items: {
+        item: [
+          { name: "A", v: "1" },
+          { name: "B", v: "3" },
+        ],
+      },
+    }).changes,
+    [
+      {
+        op: "set",
+        path: "items",
+        before: { item: { "[1]": { v: "2" } } },
+        after: { item: { "[1]": { v: "3" } } },
+      },
+    ],
+  );
+  assert.deepEqual(
+    XmlDocument.parse("<sample><items><item><name>A</name></item></items></sample>").patch({
+      items: { item: [{ name: "A" }, { name: "B" }] },
+    }).changes,
+    [
+      {
+        op: "set",
+        path: "items",
+        before: { item: { length: 1 } },
+        after: { item: { length: 2, "[1]": { name: "B" } } },
+      },
+    ],
+  );
+  const protoDiff = XmlDocument.parse("<sample><box><__proto__>1</__proto__></box></sample>").patch(
+    { box: Object.fromEntries([["__proto__", "2"]]) },
+  ).changes;
+  assert.deepEqual(protoDiff[0]?.after, Object.fromEntries([["__proto__", "2"]]));
+});

@@ -147,10 +147,22 @@ function harness(options: HarnessOptions = {}) {
 // 1. wtctl agent run и фильтрация лога по интервалу
 // ---------------------------------------------------------------------------
 
-test("NAMES переводит agents.run, agents.status и agents.cancel в команды CLI и оставляет ID для MCP", () => {
-  assert.deepEqual(NAMES["agents.run"], [undefined, "wtctl agent run"]);
-  assert.deepEqual(NAMES["agents.status"], [undefined, "wtctl agent status"]);
-  assert.deepEqual(NAMES["agents.cancel"], [undefined, "wtctl agent cancel"]);
+test("NAMES переводит agents.run, agents.status и agents.cancel для MCP, CLI и SDK", () => {
+  assert.deepEqual(NAMES["agents.run"], [
+    "hcm_api_execute (agents.run)",
+    "wtctl agent run",
+    "client.runAgent",
+  ]);
+  assert.deepEqual(NAMES["agents.status"], [
+    "hcm_api_read (agents.status)",
+    "wtctl agent status",
+    "client.agentStatus",
+  ]);
+  assert.deepEqual(NAMES["agents.cancel"], [
+    "hcm_api_write (agents.cancel)",
+    "wtctl agent cancel",
+    "client.cancelAgent",
+  ]);
   const err = errResult(
     "agents.run",
     "EXECUTE_DISABLED",
@@ -167,7 +179,11 @@ test("NAMES переводит agents.run, agents.status и agents.cancel в к�
   );
   assert.equal(
     errorInFrontendTerms(err, "mcp").error?.message,
-    "Операция agents.run требует права execute.",
+    "Операция hcm_api_execute (agents.run) требует права execute.",
+  );
+  assert.equal(
+    errorInFrontendTerms(err, "sdk").error?.message,
+    "Операция client.runAgent требует права execute.",
   );
 });
 

@@ -11,7 +11,10 @@ import {
   similarHint,
 } from "./errors.js";
 import type { HcmServer } from "./hcm-server.js";
+import { isMcpLocalFileContext, readLocalUtf8File } from "./local-file.js";
+import { loginFailed } from "./native/gateway.js";
 import { WriteOutcome } from "./write-outcome.js";
+import { WsHcmApiError } from "./protocol/error.js";
 import { findXmlNode, buildXml, type XmlObject } from "./protocol/xml.js";
 import { parseUrl } from "./protocol/transport.js";
 import {
@@ -51,12 +54,82 @@ function documentText(bytes: Uint8Array): string {
     throw new HcmError("INVALID_XML", "XML документа — не текст UTF-8.");
   }
 }
+/** Читает patchFiles в UTF-8 (с проверкой конфликтов с patch/remove) и объединяет с patch. */
+async function resolvePatchWithFiles(
+  patch: unknown,
+  remove: unknown,
+  rawFiles: unknown,
+): Promise<unknown> {
+  if (rawFiles === undefined) return patch;
+  const entries = Object.entries(inputObject(rawFiles, "patchFiles")).map(([field, file]) => {
+    if (!field)
+      throw new HcmError(
+        "INVALID_ARGUMENT",
+        "patchFiles: путь поля не может быть пустым.",
+        undefined,
+        {
+          path: "patchFiles",
+        },
+      );
+    return [field, requiredString(file, `patchFiles.${field}`)] as const;
+  });
+  if (patch !== undefined && !Array.isArray(patch)) inputObject(patch, "patch");
+  const patchPaths = new Set(
+    Array.isArray(patch)
+      ? patch
+          .map((item) =>
+            item && typeof item === "object" ? (item as { path?: unknown }).path : undefined,
+          )
+          .filter((path): path is string => typeof path === "string")
+      : patch && typeof patch === "object"
+        ? Object.keys(patch)
+        : [],
+  );
+  const removePaths = new Set(
+    Array.isArray(remove) ? remove.filter((item): item is string => typeof item === "string") : [],
+  );
+  for (const [source, set, hint] of [
+    ["patch", patchPaths, "Для каждого поля нужно выбрать один источник: patch или patchFiles."],
+    [
+      "remove",
+      removePaths,
+      "Поле нельзя одновременно удалять через remove и записывать из файла через patchFiles.",
+    ],
+  ] as const) {
+    const dup = entries.map(([field]) => field).filter((field) => set.has(field));
+    if (dup.length)
+      throw new HcmError(
+        "INVALID_ARGUMENT",
+        `Путь задан одновременно в ${source} и patchFiles: ${dup.join(", ")}.`,
+        hint,
+        {
+          fields: dup,
+        },
+      );
+  }
+  if (!entries.length) return patch;
+  const mcp = isMcpLocalFileContext();
+  const loadedEntries: [string, string][] = [];
+  for (const [path, filePath] of entries) {
+    loadedEntries.push([path, await readLocalUtf8File(filePath, { mcp, details: { path } })]);
+  }
+  if (patch === undefined) return Object.fromEntries(loadedEntries);
+  if (Array.isArray(patch))
+    return [...patch, ...loadedEntries.map(([path, value]) => ({ op: "set", path, value }))];
+  return Object.fromEntries([
+    ...Object.entries(patch as Record<string, unknown>),
+    ...loadedEntries,
+  ]);
+}
 /** Что записать и какие пути удалить — одним списком операций, который принимает документ. */
 function patchInput(patch: unknown, remove: unknown, resave = false): unknown {
   if (remove === undefined) {
     if (patch === undefined) {
       if (resave) return [];
-      throw new HcmError("INVALID_ARGUMENT", "Нужно указать patch, remove или оба.");
+      throw new HcmError(
+        "INVALID_ARGUMENT",
+        "Нужно указать patch, remove или оба (либо patchFiles).",
+      );
     }
     return patch;
   }
@@ -72,6 +145,19 @@ function patchInput(patch: unknown, remove: unknown, resave = false): unknown {
   return [...set, ...remove.map((path: string) => ({ op: "remove", path }))];
 }
 
+/** Предпросмотр создания объекта: поля, форма и база проверены, объект не создан. */
+export interface CreatePreviewData {
+  /** Запрошен предпросмотр: ничего не записано и ID не выделялся. */
+  readonly preview: true;
+  /** Тип объекта. */
+  readonly type: string;
+  /** Адрес формы типа. */
+  readonly formUrl: string;
+  /** База сервера, в которую пойдёт запись. */
+  readonly dbName: string;
+  /** Поля из data, которые сервер заполняет сам при сохранении: записанное значение он, скорее всего, заменит. */
+  readonly serverFilled?: string[];
+}
 /** Запись возвращает сводку, а не копию документа; нужны поля — прочитать объект. */
 export interface CreatedObjectData {
   /** ID нового объекта, 0x…. */
@@ -132,6 +218,41 @@ export interface DeletedObjectData {
   /** Каталог, по которому проверено удаление. */
   readonly catalog?: string;
 }
+/** Ошибка удаления одного объекта в пакетном delete({ ids }). */
+export interface BatchDeletedObjectError {
+  /** ID объекта, который не удалось удалить. */
+  readonly id: string;
+  /** Причина отказа. */
+  readonly error: {
+    /** Код ошибки: PLATFORM_SOAP-FAULT, TYPE_MISMATCH, CATALOG_MISMATCH… */
+    readonly code: string;
+    /** Что случилось. */
+    readonly message: string;
+  };
+}
+/** Ответ пакетного delete({ ids }). */
+export interface BatchDeletedObjectsData {
+  /** Итог по каждому ID в порядке ids: DeletedObjectData или {id, error}. */
+  readonly items: (DeletedObjectData | BatchDeletedObjectError)[];
+  /** Сколько ID запрошено. */
+  readonly total: number;
+  /** Сколько объектов удалено. */
+  readonly deleted: number;
+  /** Сколько объектов не удалено. */
+  readonly failed: number;
+  /** Пояснение к неудавшимся элементам. */
+  readonly hint?: string;
+}
+const missingLoadErrors = new WeakSet<object>();
+const missingObjectMetas = new WeakSet<object>();
+/** @internal */
+export const isMissingLoadError = (error: unknown): boolean =>
+  typeof error === "object" && error !== null && missingLoadErrors.has(error);
+/** @internal */
+export const markMissingObjectMeta = (meta: object): void => void missingObjectMetas.add(meta);
+/** @internal */
+export const isMissingObjectMeta = (meta: object): boolean => missingObjectMetas.has(meta);
+
 /**
  * Объекты сервера: чтение, создание, правка и удаление одного документа, с журналом записей.
  * @internal
@@ -201,6 +322,7 @@ export class ServerObjects {
   async load(
     args: Record<string, unknown>,
   ): Promise<{ document: XmlDocument; url: string; id: string | undefined }> {
+    const expectedType = args.type === undefined ? undefined : identifier(args.type, "type");
     const explicitDb =
       args.dbName === undefined
         ? undefined
@@ -218,6 +340,18 @@ export class ServerObjects {
           ? undefined
           : resolvePhysicalDocumentLocation(requiredString(args.id, "id"));
       url = requiredString(args.url, "url");
+      if (requested) {
+        const urlId = parsePhysicalDocumentId(url);
+        if (
+          urlId !== undefined &&
+          BigInt(resolvePhysicalDocumentLocation(urlId).objectId) !== BigInt(requested.objectId)
+        )
+          throw new HcmError(
+            "TARGET_MISMATCH",
+            `Адрес документа — объекта ${urlId}, а не того, что в id.`,
+            "Нужно передать id и url одного объекта или что-то одно.",
+          );
+      }
     } else {
       const idLexeme = requiredString(args.id, "id");
       // Проверка формата ID до сетевого запроса за именем основной базы.
@@ -226,10 +360,23 @@ export class ServerObjects {
       requested = resolvePhysicalDocumentLocation(idLexeme, dbName);
       url = requested.url;
     }
-    const response = await this.server.call("native.lds.loadDoc", {
-      url,
-      useBinaryResponse: true,
-    });
+    let response: unknown;
+    try {
+      response = await this.server.call("native.lds.loadDoc", {
+        url,
+        useBinaryResponse: true,
+      });
+    } catch (error) {
+      if (
+        error instanceof WsHcmApiError &&
+        !loginFailed(error) &&
+        error.status === 500 &&
+        (error.kind === "soap-fault" || error.kind === "http")
+      ) {
+        missingLoadErrors.add(error);
+      }
+      throw error;
+    }
     let document: XmlDocument;
     try {
       document = XmlDocument.parse(
@@ -268,10 +415,10 @@ export class ServerObjects {
             : "Нужно передать id и url одного объекта или что-то одно.",
         );
     }
-    if (args.type !== undefined && snapshot.type !== identifier(args.type, "type"))
+    if (expectedType !== undefined && snapshot.type !== expectedType)
       throw new HcmError(
         "TYPE_MISMATCH",
-        `Тип объекта — ${snapshot.type}, а не ${String(args.type)}.`,
+        `Тип объекта — ${snapshot.type}, а не ${expectedType}.`,
         undefined,
         { actualType: snapshot.type },
       );
@@ -489,7 +636,10 @@ export class ServerObjects {
     }
     return filled;
   }
-  async create(args: Record<string, unknown>, out: WriteOutcome): Promise<CreatedObjectData> {
+  async create(
+    args: Record<string, unknown>,
+    out: WriteOutcome,
+  ): Promise<CreatedObjectData | CreatePreviewData> {
     const type = identifier(args.type, "type");
     const data = inputObject(args.data, "data");
     if (data.id !== undefined)
@@ -512,7 +662,7 @@ export class ServerObjects {
     const form = await this.schema.documentForm(formUrl);
     if (!Array.isArray(form.roots) || !form.roots.includes(type))
       throw new HcmError("FORM_TYPE_MISMATCH", "В форме нет запрошенного типа объекта.");
-    await this.requireFields(
+    const filled = await this.requireFields(
       type,
       formUrl,
       Object.entries(data).map(([path, value]) => ({ path, value })),
@@ -527,6 +677,14 @@ export class ServerObjects {
         `dbName: базы ${dbName} на сервере нет.`,
         `Базы сервера: ${databases.join(", ")}.`,
       );
+    if (args.preview === true)
+      return {
+        preview: true,
+        type,
+        formUrl,
+        dbName,
+        ...(filled.size ? { serverFilled: [...filled.keys()] } : {}),
+      };
     const mutationId = randomUUID();
     out.note({ mutationId });
     await this.journal({ mutationId, operation: "objects.create", stage: "allocating", type });
@@ -588,7 +746,8 @@ export class ServerObjects {
     args: Record<string, unknown>,
     out: WriteOutcome,
   ): Promise<PatchedObjectData | PatchPreviewData> {
-    const operations = patchInput(args.patch, args.remove, args.resave === true);
+    const patchArg = await resolvePatchWithFiles(args.patch, args.remove, args.patchFiles);
+    const operations = patchInput(patchArg, args.remove, args.resave === true);
     const loaded = await this.load(args);
     const schemaReadsBefore = this.schema.serverReads;
     // Форма отличает целое поле, где 0x1F и 31 — один ID, от строкового, и проверяет имена и даты.
@@ -730,13 +889,12 @@ export class ServerObjects {
         "Объект удаляется безвозвратно: для этого нужен permanent:true.",
         "Корзины у этой операции нет.",
       );
+    const explicitCatalog =
+      args.catalog === undefined ? undefined : identifier(args.catalog, "catalog");
     const loaded = await this.load(args);
     const snapshot = loaded.document.snapshot();
     const objectId = requiredString(loaded.id, "ID объекта");
-    const catalog =
-      args.catalog === undefined
-        ? await this.resolveCatalog(snapshot.type, loaded.url)
-        : identifier(args.catalog, "catalog");
+    const catalog = explicitCatalog ?? (await this.resolveCatalog(snapshot.type, loaded.url));
     if (catalog !== undefined && !(await this.catalogHasId(catalog, objectId)))
       throw new HcmError(
         "CATALOG_MISMATCH",

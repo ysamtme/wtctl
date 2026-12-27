@@ -11,7 +11,7 @@ import { ResultStore } from "./results.js";
 import { LogReader } from "./logs.js";
 import { RpcCatalog } from "./rpc-catalog.js";
 import { ServerFiles } from "./files.js";
-import { ServerObjects } from "./objects.js";
+import { ServerObjects, isMissingLoadError, markMissingObjectMeta } from "./objects.js";
 import { HcmServer, withRequestSignal, type ServerPort } from "./hcm-server.js";
 import { WriteOutcome } from "./write-outcome.js";
 import { ReplyPacker } from "./reply.js";
@@ -272,7 +272,9 @@ export class HcmRuntime implements RuntimePort {
           error.code === "UPLOAD_REFUSED"))
     )
       this.logs.serverWroteLog();
-    return this.replies.failure(id, start, error, verdict, state);
+    const result = this.replies.failure(id, start, error, verdict, state);
+    if (id === "objects.delete" && isMissingLoadError(error)) markMissingObjectMeta(result.meta);
+    return result;
   }
   close(): Promise<void> {
     if (this.closePromise) return this.closePromise;

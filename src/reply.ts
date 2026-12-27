@@ -215,7 +215,7 @@ export class ReplyPacker {
       }
       return reply();
     }
-    // Текст лога или файла сохраняется, даже если помещается: results.export пишет его в файл.
+    // Текст файла (files.read без file) сохраняется, даже если помещается: results.export пишет его в файл.
     const kept =
       bound && (typeof rules?.store === "function" ? rules.store(data) : rules?.store === "always")
         ? await this.results.put(data, rules?.list?.key).catch(() => undefined)
@@ -335,18 +335,24 @@ export class ReplyPacker {
       normal.hint = [afterSend.hint, normal.message, normal.hint].filter(Boolean).join(" ");
       normal.message = afterSend.message;
     }
-    const trim = (value: unknown, depth = 0, limit = 256): unknown => {
+    const trim = (value: unknown, depth = 0, limit = 256, maxItems = 12): unknown => {
       if (typeof value === "string") return redact(value, limit);
       if (depth > 3) return "[details omitted]";
-      if (Array.isArray(value)) return value.slice(0, 12).map((item) => trim(item, depth + 1));
+      if (Array.isArray(value))
+        return value.slice(0, maxItems).map((item) => trim(item, depth + 1));
       if (value !== null && typeof value === "object")
         return Object.fromEntries(
           Object.entries(value)
             .slice(0, 12)
-            // Вызывающий правит код по сообщению сервера: его лимит длины больше остальных.
+            // Вызывающий правит код по сообщению сервера и восстанавливает deletedIds после частичного удаления.
             .map(([key, item]) => [
               key.slice(0, 128),
-              trim(item, depth + 1, key === "scriptError" ? 2048 : 256),
+              trim(
+                item,
+                depth + 1,
+                key === "scriptError" ? 2048 : 256,
+                key === "deletedIds" ? 100 : 12,
+              ),
             ]),
         );
       return value;
